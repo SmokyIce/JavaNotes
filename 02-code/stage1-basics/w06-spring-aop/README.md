@@ -51,6 +51,8 @@ w06-spring-aop/
 ├── day1-spring-source.txt     源码取证（8 段：选代理 / 那一句 newProxyInstance / invoke / AopContext / @Lazy / wrapIfNecessary / JDK 的 Proxy 缓存）
 ├── day2-result.txt            五段实验的完整实测（288 行，5 个入口全 exit=0）
 ├── day2-spring-source.txt     源码取证（6 段：AfterReturning / AfterThrowing / @Aspect 豁免 / @Order 比较器 / Objenesis / 切点缓存）
+├── day3-result.txt            三段实验的完整实测（171 行，3 个入口全 exit=0）
+├── day3-spring-source.txt     源码取证（9 段：MethodMatcher 契约 / addAdvice 包装 / methodCache / 链工厂 / proceed / createProxy:443 / sortAdvisors:154 / ProxyFactory 构造器 / Object 方法截流）
 └── src/main/java/com/newt/java48/w06/
     ├── day1/
     │   ├── Greeting.java          业务接口（含三个 outer*，专给自调用实验）
@@ -69,6 +71,11 @@ w06-spring-aop/
         ├── AdviceTypes.java       S1~S7：@AfterReturning 改得动吗 / @AfterThrowing 吞得掉吗
         ├── AspectOrder.java       S1~S4：@Order 谁在外层 / 不写 @Order 时按什么排
         └── CglibProbe.java        A~E：Enhancer 生成的子类 / final 类 / MethodProxy 耗时 / 构造器几次
+    └── day3/
+        ├── MiniAop.java           S1~S5：裸代理 / addAdvice 包成什么 / 有条件增强 / 顺序 / JDK 还是 CGLIB
+        ├── OwnAdvisor.java        S1~S5：手写 PointcutAdvisor + MethodMatcher，静态 vs 动态匹配
+        ├── FactoryVsAspect.java   S1~S5：手工织 vs 注解织 / 代理不做注入 / createProxy:443
+        └── Watch.java             一个方法级注解，给 @annotation(...) 当抓手
 ```
 
 ## 三、Day 1 的三段实验
@@ -296,7 +303,81 @@ E 段是这一节最有用的：直接 `Enhancer.create()` 会跑一次构造器
 D 段读数字的规矩：直接调用 0.4 ns 已经贴着 JIT 下限（方法体只有一次加法、循环被展开内联），
 「倍」是相对这个下限算的；真到业务里方法体一变长，这些倍数会被一起摊薄。
 
-## 五、坑
+## 五、Day 3 的三段实验
+
+> 前两天所有魔法都在 `@EnableAspectJAutoProxy` 后面。今天把注解拿掉，
+> 只用 `ProxyFactory` / `MethodInterceptor` / `Advisor` 三样，看同一个增强还能不能织进去。
+
+### 9. `MiniAop` —— 一个 `new`、一个 `addAdvisor` 就能织
+
+| 段 | 做的事 | 结果 |
+| :- | :--- | :--- |
+| S1 | `main` 里 `new` 的目标 + `ProxyFactory(target)` + `addAdvice` | `isAopProxy(target)=false` / `(proxy)=true`，`place` 拦截 **1** 次；容器全程没出现 |
+| S2 | 看 `addAdvice` 被包成了什么 | `DefaultPointcutAdvisor` + `pointcut = Pointcut.TRUE` + `advice = Tagger` |
+| S2b | 3 个业务方法 + Object 三方法 | 业务 **3** 次；`toString` **+1**；`hashCode` **+0**；`equals(self)` **+0** |
+| S3 | `addAdvisor` + `NameMatchMethodPointcut("place")` | 3 次调用只命中 **1** 次，另两个静默跳过 |
+| S4 | 加两条 advice，后加的那条 `order` 更小 | 先加的在外层 —— **`order` 完全没起作用** |
+| S5 | 同一 target 的三种形态 | 默认 `jdk.proxy1.$Proxy0` / `setProxyTargetClass(true)` → CGLIB / 零接口 → CGLIB |
+
+三条硬结论：
+
+1. **容器不是「造代理」的必要条件。** 目标是 `main` 里 `new` 的，没 `refresh`、没后处理器，切面照样进。
+   容器多做的只有「扫出谁身上有切点，再顺手 `new` 一个 `ProxyFactory`」。
+2. **`addAdvice(x)` 就是 `addAdvisor(new DefaultPointcutAdvisor(x))`**（`AdvisedSupport:377` → `:398`），
+   而它默认的切点是 `Pointcut.TRUE` —— 恒真，等于全命中。所谓「全局增强」只是切点恒真。
+3. **`@Order` 不是 AOP 链自己排的。** 裸 `ProxyFactory` 里链就是插入顺序，`setOrder()` 白写；
+   真正的排序发生在容器的 `AbstractAdvisorAutoProxyCreator.sortAdvisors:154`（`AnnotationAwareOrderComparator.sort`）。
+   Day 2 测到的 `@Order` 效果，功劳在容器不在链。
+
+`toString` 与 `equals` / `hashCode` 在这件事上不是一类：`toString` 走完整条链（它是普通 Object 方法，
+没人给它开后门），后两个被 `JdkDynamicAopProxy:194·198` 提前截走
+（`!this.equalsDefined && AopUtils.isEqualsMethod(method)` → 直接 `return equals(...)`）——
+这也解释了为什么代理对象的 `equals` 不会因为包了一层而入参错位。
+
+### 10. `OwnAdvisor` —— 手写 `PointcutAdvisor` + `MethodMatcher`
+
+不用 `execution` 表达式，自己决定哪些方法被拦：
+
+| 段 | 做的事 | 结果 |
+| :- | :--- | :--- |
+| S1 | 静态匹配「方法名以 `query` 开头」，四次调用 | 命中 **2/4**，`update` / `dump` 静默跳过 |
+| S2 | 静态版 vs 动态版，看 `matches` 各被调几次 | 静态：静态 **4** 次 / 三参 **0** 次；动态：静态 **1** 次 / 三参 **3** 次 |
+| S3 | 同一个 `update`，实参长短不同 | `"x"` 不进切面（增量 0），`"select * from orders"` 进（增量 1） |
+| S4 | `ClassFilter` 返回 `false` | 命中 **0**，而且连 `MethodMatcher` 都不问了（静态 matches 也是 0） |
+| S5 | 1000 次调用 | 静态：静态 matches **1** 次、三参 **0** 次；动态：静态 **1** 次、三参 **1000** 次 |
+
+三条硬结论：
+
+1. **`isRuntime()` 决定这份判断能不能缓存。** 返回 `false` 时三参 `matches` 永远不会被调用
+   （`MethodMatcher` 接口注释原文），静态结果进 `AdvisedSupport:467` 的 `methodCache`
+   （key = `MethodCacheKey(method)`）；返回 `true` 就得在 `ReflectiveMethodInvocation:168` 里每次现算。
+   S5 的 1 vs 1000 就是这笔开销。
+2. **动态匹配才有「同一方法、实参不同、结论不同」** —— 这是 `args(...)` / `@args` 的能力来源，
+   也是它们判定为「运行时切点」（`AspectJExpressionPointcut.isRuntime:353`）的原因。
+3. **「配了完全不生效」有三个层次**：`ClassFilter` 说 false（连 matcher 都不问）→
+   静态 `matches` 说 false（命中 0、不报错）→ 静态说 true 但动态每次说 false（这是唯一「合理」的第三层）。
+
+### 11. `FactoryVsAspect` —— 同一段代码，两个作用域
+
+| 段 | 做的事 | 结果 |
+| :- | :--- | :--- |
+| S1 | 裸 `ProxyFactory`：默认 vs `setProxyTargetClass(true)` | `jdk.proxy1.$Proxy0`（`instanceof impl` false）→ CGLIB（父类就是 `PayServiceImpl`） |
+| S2 | 容器：`@EnableAspectJAutoProxy` 默认 vs `(proxyTargetClass=true)` | 与 S1 完全同构，`isJdkDynamicProxy` / `isCglibProxy` 一一对上 |
+| S3 | 同一次调用，手工织 vs `@Aspect` 织 | 返回值同一个、计数 **1 vs 1** |
+| S4 | 手工 `new` + 包代理 vs 容器里的 Bean | `repo=null` / `repo=null` / `repo=jdbc` |
+| S5 | 读 `createProxy` 源码 | `ProxyFactory proxyFactory = new ProxyFactory();`（`:443`） |
+
+三条硬结论：
+
+1. **`@Aspect` 的产物就是一个 `ProxyFactory`** —— `AbstractAutoProxyCreator.createProxy:443`
+   先 `new ProxyFactory()`，再 `copyFrom(this)`、`setTargetSource(...)`、`addAdvisors(...)`，
+   和我们手写的那三行是同一条路。
+2. **注解与 `setProxyTargetClass` 是同一个 boolean 的两个入口**：都落到 `AdvisedSupport.isProxyTargetClass()`，
+   最终判据还是 `DefaultAopProxyFactory:58` 那一句。区别是作用域 —— 一个管手上这个对象，一个管容器里所有 Bean。
+3. **代理不做注入。** 手工 `new` 出来再包一层，`@Autowired` 字段还是 `null`；
+   注入是 W05 的 `populateBean` 干的活。这两件事被混在一起，就是「单测里 mock 掉了仓储、跑起来还是 NPE」的现场。
+
+## 六、坑
 
 ### Day 1
 
@@ -349,12 +430,29 @@ D 段读数字的规矩：直接调用 0.4 ns 已经贴着 JIT 下限（方法�
     第一版 S3 只注册了 `zzz → aaa`，看到 `zzz` 在前就以为是名字序（其实也符合「注册顺序」）。
     补了 S3b（`aaa → zzz`）才排除掉字母序，确认是**注册顺序**。
 
-## 六、待办（W06 继续）
+### Day 3
+
+12. **`Advice` 不在 `org.springframework.aop` 里。**
+    写 `import org.springframework.aop.Advice;` 直接 3 个 `cannot find symbol`。
+    它在 `org.aopalliance.aop.Advice` —— AOP 那套「切面 / 通知 / 连接点」的接口最早是 AOP Alliance 定的，
+    Spring 只是实现方。同理 `MethodInterceptor` / `MethodInvocation` 都在 `org.aopalliance.intercept`。
+
+13. **「Object 三方法都不进切面」是想当然。**
+    我原本以为三个都不进，实测 `toString` 进了 **1** 次，只有 `equals` / `hashCode` 是 0。
+    翻源码才看到只有那两个被 `JdkDynamicAopProxy:194·198` 特判，`toString` 没有任何后门。
+    差一点又把「三个」写进笔记。
+
+14. **`ProxyFactory(target)` 会自动把目标的接口塞进去。**
+    想让一个「有接口的类」走 CGLIB，光不写接口不行 —— 构造器里就有
+    `setInterfaces(ClassUtils.getAllInterfaces(target))`（`ProxyFactory:49`）。
+    要么 `setProxyTargetClass(true)`，要么用空构造 `new ProxyFactory()` 自己控制接口清单。
+
+## 七、待办（W06 继续）
 
 - [x] Day 1 · 代理是什么时候套上去的（JDK 代理 / 代理身份 / 自调用）
 - [x] Day 2 · 切点与通知全谱：八种切点写法 + `@AfterReturning` / `@AfterThrowing` / `@Order`，
       外加补掉 Day 1 留的 CGLIB（`Enhancer` / `MethodProxy` / Objenesis）
-- [ ] Day 3 · **手写一个 mini AOP**：`ProxyFactory` + `MethodInterceptor` + `Advisor`，
+- [x] Day 3 · **手写一个 mini AOP**：`ProxyFactory` + `MethodInterceptor` + `Advisor`，
       不用 `@Aspect` 也把增强织进去（`java-48week-plan.md` 第 6 周的硬要求）
 - [ ] Day 4 · 收尾封板 + 接到 W07：`@Transactional` 失效的三种形态各有哪一条 AOP 原理兜底
 - [ ] 仍然没装 Maven：W05 的 `pom.xml` 未验证，W06 也先不写 `pom.xml`

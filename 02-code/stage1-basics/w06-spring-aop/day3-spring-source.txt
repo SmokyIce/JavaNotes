@@ -1,0 +1,265 @@
+W06 Day 3 · 源码取证（Spring 5.3.39 sources，行号与运行输出对撞）
+
+----------------------------------------------------------------
+### 1. MethodMatcher 的契约（isRuntime=false → 三参 matches 永不调用）
+----------------------------------------------------------------
+  25|  * Static matching involves method and (possibly) method attributes. Dynamic matching
+  26|  * also makes arguments for a particular call available, and any effects of running
+  27|  * previous advice applying to the joinpoint.
+  28|  *
+  29|  * <p>If an implementation returns {@code false} from its {@link #isRuntime()}
+  30|  * method, evaluation can be performed statically, and the result will be the same
+  31|  * for all invocations of this method, whatever their arguments. This means that
+  32|  * if the {@link #isRuntime()} method returns {@code false}, the 3-arg
+  33|  * {@link #matches(java.lang.reflect.Method, Class, Object[])} method will never be invoked.
+  34|  *
+  35|  * <p>If an implementation returns {@code true} from its 2-arg
+  36|  * {@link #matches(java.lang.reflect.Method, Class)} method and its {@link #isRuntime()} method
+  37|  * returns {@code true}, the 3-arg {@link #matches(java.lang.reflect.Method, Class, Object[])}
+  38|  * method will be invoked <i>immediately before each potential execution of the related advice</i>,
+  39|  * to decide whether the advice should run. All previous advice, such as earlier interceptors
+  40|  * in an interceptor chain, will have run, so any state changes they have produced in
+
+----------------------------------------------------------------
+### 2. AdvisedSupport.addAdvice :377 → :398（addAdvice 就是包成 DefaultPointcutAdvisor）
+----------------------------------------------------------------
+ 372| 	protected final List<Advisor> getAdvisorsInternal() {
+ 373| 		return this.advisors;
+ 374| 	}
+ 375| 
+ 376| 	@Override
+ 377| 	public void addAdvice(Advice advice) throws AopConfigException {
+ 378| 		int pos = this.advisors.size();
+ 379| 		addAdvice(pos, advice);
+ 380| 	}
+ 381| 
+ 382| 	/**
+ 383| 	 * Cannot add introductions this way unless the advice implements IntroductionInfo.
+ 384| 	 */
+ 385| 	@Override
+ 386| 	public void addAdvice(int pos, Advice advice) throws AopConfigException {
+ 387| 		Assert.notNull(advice, "Advice must not be null");
+ 388| 		if (advice instanceof IntroductionInfo) {
+ 389| 			// We don't need an IntroductionAdvisor for this kind of introduction:
+ 390| 			// It's fully self-describing.
+ 391| 			addAdvisor(pos, new DefaultIntroductionAdvisor(advice, (IntroductionInfo) advice));
+ 392| 		}
+ 393| 		else if (advice instanceof DynamicIntroductionAdvice) {
+ 394| 			// We need an IntroductionAdvisor for this kind of introduction.
+ 395| 			throw new AopConfigException("DynamicIntroductionAdvice may only be added as part of IntroductionAdvisor");
+ 396| 		}
+ 397| 		else {
+ 398| 			addAdvisor(pos, new DefaultPointcutAdvisor(advice));
+ 399| 		}
+ 400| 	}
+ 401| 
+ 402| 	@Override
+
+----------------------------------------------------------------
+### 3. AdvisedSupport.getInterceptorsAndDynamicInterceptionAdvice :467（按 Method 缓存）
+----------------------------------------------------------------
+ 460| 	/**
+ 461| 	 * Determine a list of {@link org.aopalliance.intercept.MethodInterceptor} objects
+ 462| 	 * for the given method, based on this configuration.
+ 463| 	 * @param method the proxied method
+ 464| 	 * @param targetClass the target class
+ 465| 	 * @return a List of MethodInterceptors (may also include InterceptorAndDynamicMethodMatchers)
+ 466| 	 */
+ 467| 	public List<Object> getInterceptorsAndDynamicInterceptionAdvice(Method method, @Nullable Class<?> targetClass) {
+ 468| 		MethodCacheKey cacheKey = new MethodCacheKey(method);
+ 469| 		List<Object> cached = this.methodCache.get(cacheKey);
+ 470| 		if (cached == null) {
+ 471| 			cached = this.advisorChainFactory.getInterceptorsAndDynamicInterceptionAdvice(
+ 472| 					this, method, targetClass);
+ 473| 			this.methodCache.put(cacheKey, cached);
+ 474| 		}
+ 475| 		return cached;
+ 476| 	}
+ 477| 
+ 478| 	/**
+ 479| 	 * Invoked when advice has changed.
+ 480| 	 */
+
+----------------------------------------------------------------
+### 4. DefaultAdvisorChainFactory :66 ClassFilter 短路 / :80 isRuntime 分叉
+----------------------------------------------------------------
+  60| 		Boolean hasIntroductions = null;
+  61| 
+  62| 		for (Advisor advisor : advisors) {
+  63| 			if (advisor instanceof PointcutAdvisor) {
+  64| 				// Add it conditionally.
+  65| 				PointcutAdvisor pointcutAdvisor = (PointcutAdvisor) advisor;
+  66| 				if (config.isPreFiltered() || pointcutAdvisor.getPointcut().getClassFilter().matches(actualClass)) {
+  67| 					MethodMatcher mm = pointcutAdvisor.getPointcut().getMethodMatcher();
+  68| 					boolean match;
+  69| 					if (mm instanceof IntroductionAwareMethodMatcher) {
+  70| 						if (hasIntroductions == null) {
+  71| 							hasIntroductions = hasMatchingIntroductions(advisors, actualClass);
+  72| 						}
+  73| 						match = ((IntroductionAwareMethodMatcher) mm).matches(method, actualClass, hasIntroductions);
+  74| 					}
+  75| 					else {
+  76| 						match = mm.matches(method, actualClass);
+  77| 					}
+  78| 					if (match) {
+  79| 						MethodInterceptor[] interceptors = registry.getInterceptors(advisor);
+  80| 						if (mm.isRuntime()) {
+  81| 							// Creating a new object instance in the getInterceptors() method
+  82| 							// isn't a problem as we normally cache created chains.
+  83| 							for (MethodInterceptor interceptor : interceptors) {
+  84| 								interceptorList.add(new InterceptorAndDynamicMethodMatcher(interceptor, mm));
+  85| 							}
+  86| 						}
+  87| 						else {
+  88| 							interceptorList.addAll(Arrays.asList(interceptors));
+  89| 						}
+  90| 					}
+  91| 				}
+  92| 			}
+
+----------------------------------------------------------------
+### 5. ReflectiveMethodInvocation.proceed :168（动态匹配每次调用都问）
+----------------------------------------------------------------
+ 158| 	@Override
+ 159| 	@Nullable
+ 160| 	public Object proceed() throws Throwable {
+ 161| 		// We start with an index of -1 and increment early.
+ 162| 		if (this.currentInterceptorIndex == this.interceptorsAndDynamicMethodMatchers.size() - 1) {
+ 163| 			return invokeJoinpoint();
+ 164| 		}
+ 165| 
+ 166| 		Object interceptorOrInterceptionAdvice =
+ 167| 				this.interceptorsAndDynamicMethodMatchers.get(++this.currentInterceptorIndex);
+ 168| 		if (interceptorOrInterceptionAdvice instanceof InterceptorAndDynamicMethodMatcher) {
+ 169| 			// Evaluate dynamic method matcher here: static part will already have
+ 170| 			// been evaluated and found to match.
+ 171| 			InterceptorAndDynamicMethodMatcher dm =
+ 172| 					(InterceptorAndDynamicMethodMatcher) interceptorOrInterceptionAdvice;
+ 173| 			Class<?> targetClass = (this.targetClass != null ? this.targetClass : this.method.getDeclaringClass());
+ 174| 			if (dm.methodMatcher.matches(this.method, targetClass, this.arguments)) {
+ 175| 				return dm.interceptor.invoke(this);
+ 176| 			}
+ 177| 			else {
+ 178| 				// Dynamic matching failed.
+ 179| 				// Skip this interceptor and invoke the next in the chain.
+ 180| 				return proceed();
+ 181| 			}
+ 182| 		}
+ 183| 		else {
+ 184| 			// It's an interceptor, so we just invoke it: The pointcut will have
+ 185| 			// been evaluated statically before this object was constructed.
+ 186| 			return ((MethodInterceptor) interceptorOrInterceptionAdvice).invoke(this);
+
+----------------------------------------------------------------
+### 6. AbstractAutoProxyCreator.createProxy :443 new ProxyFactory()
+----------------------------------------------------------------
+ 436| 	protected Object createProxy(Class<?> beanClass, @Nullable String beanName,
+ 437| 			@Nullable Object[] specificInterceptors, TargetSource targetSource) {
+ 438| 
+ 439| 		if (this.beanFactory instanceof ConfigurableListableBeanFactory) {
+ 440| 			AutoProxyUtils.exposeTargetClass((ConfigurableListableBeanFactory) this.beanFactory, beanName, beanClass);
+ 441| 		}
+ 442| 
+ 443| 		ProxyFactory proxyFactory = new ProxyFactory();
+ 444| 		proxyFactory.copyFrom(this);
+ 445| 
+ 446| 		if (proxyFactory.isProxyTargetClass()) {
+ 447| 			// Explicit handling of JDK proxy targets and lambdas (for introduction advice scenarios)
+ 448| 			if (Proxy.isProxyClass(beanClass) || ClassUtils.isLambdaClass(beanClass)) {
+ 449| 				// Must allow for introductions; can't just set interfaces to the proxy's interfaces only.
+ 450| 				for (Class<?> ifc : beanClass.getInterfaces()) {
+ 451| 					proxyFactory.addInterface(ifc);
+ 452| 				}
+ 453| 			}
+ 454| 		}
+ 455| 		else {
+ 456| 			// No proxyTargetClass flag enforced, let's apply our default checks...
+ 457| 			if (shouldProxyTargetClass(beanClass, beanName)) {
+ 458| 				proxyFactory.setProxyTargetClass(true);
+ 459| 			}
+ 460| 			else {
+ 461| 				evaluateProxyInterfaces(beanClass, proxyFactory);
+ 462| 			}
+ 463| 		}
+ 464| 
+ 465| 		Advisor[] advisors = buildAdvisors(beanName, specificInterceptors);
+ 466| 		proxyFactory.addAdvisors(advisors);
+ 467| 		proxyFactory.setTargetSource(targetSource);
+ 468| 		customizeProxyFactory(proxyFactory);
+ 469| 
+ 470| 		proxyFactory.setFrozen(this.freezeProxy);
+
+----------------------------------------------------------------
+### 7. AbstractAdvisorAutoProxyCreator.sortAdvisors :154（@Order 的真身）
+----------------------------------------------------------------
+ 146| 	 * Sort advisors based on ordering. Subclasses may choose to override this
+ 147| 	 * method to customize the sorting strategy.
+ 148| 	 * @param advisors the source List of Advisors
+ 149| 	 * @return the sorted List of Advisors
+ 150| 	 * @see org.springframework.core.Ordered
+ 151| 	 * @see org.springframework.core.annotation.Order
+ 152| 	 * @see org.springframework.core.annotation.AnnotationAwareOrderComparator
+ 153| 	 */
+ 154| 	protected List<Advisor> sortAdvisors(List<Advisor> advisors) {
+ 155| 		AnnotationAwareOrderComparator.sort(advisors);
+ 156| 		return advisors;
+ 157| 	}
+ 158| 
+ 159| 	/**
+ 160| 	 * Extension hook that subclasses can override to register additional Advisors,
+
+----------------------------------------------------------------
+### 8. ProxyFactory 构造器 :49（ProxyFactory(target) 自动 setInterfaces）
+----------------------------------------------------------------
+  38| 	/**
+  39| 	 * Create a new ProxyFactory.
+  40| 	 */
+  41| 	public ProxyFactory() {
+  42| 	}
+  43| 
+  44| 	/**
+  45| 	 * Create a new ProxyFactory.
+  46| 	 * <p>Will proxy all interfaces that the given target implements.
+  47| 	 * @param target the target object to be proxied
+  48| 	 */
+  49| 	public ProxyFactory(Object target) {
+  50| 		setTarget(target);
+  51| 		setInterfaces(ClassUtils.getAllInterfaces(target));
+  52| 	}
+  53| 
+  54| 	/**
+  55| 	 * Create a new ProxyFactory.
+  56| 	 * <p>No target, only interfaces. Must add interceptors.
+  57| 	 * @param proxyInterfaces the interfaces that the proxy should implement
+  58| 	 */
+  59| 	public ProxyFactory(Class<?>... proxyInterfaces) {
+  60| 		setInterfaces(proxyInterfaces);
+
+----------------------------------------------------------------
+### 9. JdkDynamicAopProxy.invoke :194·:198（equals / hashCode 被提前截走）
+----------------------------------------------------------------
+ 182| 	 */
+ 183| 	@Override
+ 184| 	@Nullable
+ 185| 	public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+ 186| 		Object oldProxy = null;
+ 187| 		boolean setProxyContext = false;
+ 188| 
+ 189| 		TargetSource targetSource = this.advised.targetSource;
+ 190| 		Object target = null;
+ 191| 
+ 192| 		try {
+ 193| 			if (!this.equalsDefined && AopUtils.isEqualsMethod(method)) {
+ 194| 				// The target does not implement the equals(Object) method itself.
+ 195| 				return equals(args[0]);
+ 196| 			}
+ 197| 			else if (!this.hashCodeDefined && AopUtils.isHashCodeMethod(method)) {
+ 198| 				// The target does not implement the hashCode() method itself.
+ 199| 				return hashCode();
+ 200| 			}
+ 201| 			else if (method.getDeclaringClass() == DecoratingProxy.class) {
+ 202| 				// There is only getDecoratedClass() declared -> dispatch to proxy config.
+ 203| 				return AopProxyUtils.ultimateTargetClass(this.advised);
+ 204| 			}
+ 205| 			else if (!this.advised.opaque && method.getDeclaringClass().isInterface() &&
+

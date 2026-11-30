@@ -1,111 +1,97 @@
 ---
 title: 今天做什么
-date: 2026-11-27
-weekday: 周五
+date: 2026-11-30
+weekday: 周一
 milestone: M2 · Spring 内核
-task: W06 Day 2 — 切点与通知的全谱（+ 补 CGLIB）
+task: W06 Day 3 — 手写 mini AOP（不用 @Aspect）
 status: 已完成
 ---
 
-# 今天 · 2026-11-27（周五）· 已完成
+# 今天 · 2026-11-30（周一）· 已完成
 
-> Day 1 回答了「代理什么时候套上去」，但只用了 `within()` 一个切点、三种通知。
-> 今天把剩下的补齐 —— 因为真正难查的不是「切面写错」，是**切点写得太宽 / 太窄**：
-> 写宽了给所有方法开事务，写窄了该拦的没拦住，两种都安静得像没问题。
+> 前两天所有魔法都在 `@EnableAspectJAutoProxy` 后面。今天把注解拿掉，
+> 只用 `ProxyFactory` / `MethodInterceptor` / `Advisor` 三样，看同一个「增强」还能不能织进去 ——
+> 织得进去，说明 `@Aspect` 只是语法糖；织不进去的地方，才是它真正替我们做的事。
 
 ## 一、先查的遗留
 
 | 检查项 | 结果 |
 | :--- | :--- |
-| 清空 `out/` 全量重编 w06（7 文件）+ 跑 Day 1 三个入口 | ✅ 全 exit=0（58 / 72 / 47 行），无回归、无中断代码 |
-| `01-notes` 里的未勾项 | 只剩 W06 第三格 `CGLIB`（Day 1 明确写了「留 Day 2」）→ **今天补掉** |
-| `02-code` 空目录 | 无；`w07-` / `w08-` 仍只有 `.gitkeep`，属未解锁里程碑，不动 |
-| 上一个时间盒留的三个待办 | ① 四种切点对照 ✅；② `@AfterReturning` / `@AfterThrowing` ✅；③ `@Order` ✅ |
-| 与上一个时间盒的关系 | 11-26 → 11-27 隔一天（正常节奏），不涉及补课 |
+| 清空 `out/` 全量重编 w06（18 文件 / 56 class）+ 跑 8 个入口 | ✅ 全 exit=0，行数 58/72/47/62/24/63/59/52 与 11-27 逐个一致，无回归 |
+| `01-notes` 里的未勾项 | W06 四个知识点 **全勾**，没有未勾项；W07 起是未解锁里程碑 |
+| `02-code` 空目录 | 只剩 `w07-` 起的 `.gitkeep`（未解锁），不动 |
+| 上一个时间盒留的四个待办 | ① `ProxyFactory` 手工织 ✅；② 手写 `PointcutAdvisor` ✅；③ `setProxyTargetClass` vs 注解 ✅；④ 快照 + 笔记 ✅ |
+| 与上一个时间盒的关系 | 11-27 → 11-30 隔一个周末（三天），按口径不补课，直接续做 Day 3 |
 
-**结论：唯一要补的遗留就是 W06 第三格 `CGLIB`**，已并入今天的第五段实验。
+**结论：无遗留需补**，四项待办全部清掉。
 
-## 二、今天做的五件事
+## 二、今天做的三件事
 
 | # | 做什么 | 产出 |
 | -: | :--- | :--- |
-| 1 | 八种切点各配一个 `@Before`，10 次调用打一张命中矩阵 | `day2/PointcutForms.java` + `PointcutMatrix` |
-| 2 | 把「切点写宽」推到极端：宽切点把 `@Configuration` 也拦了 | `day2/WidePointcutTrap.java` |
-| 3 | `@AfterReturning` 改返回值 / `@AfterThrowing` 吞异常 / 类型不匹配静默跳过 | `day2/AdviceTypes.java` |
-| 4 | 两个切面的 `@Order`，正反各一组 + 不写 `@Order` 的两组 | `day2/AspectOrder.java` |
-| 5 | **补 CGLIB**：`Enhancer` / final 类 / `MethodProxy` 耗时 / Objenesis | `day2/CglibProbe.java` |
+| 1 | 裸 `ProxyFactory`：`addAdvice` / `addAdvisor` / 两条 advice 的顺序 / JDK 还是 CGLIB | `day3/MiniAop.java`（S1~S5） |
+| 2 | 手写 `PointcutAdvisor` + `MethodMatcher`，不用 `execution` 表达式 | `day3/OwnAdvisor.java`（S1~S5） |
+| 3 | 手工织 vs `@Aspect` 织：同一段代码、两个作用域 | `day3/FactoryVsAspect.java`（S1~S5）+ `Watch.java` |
 
-快照与取证：`day2-result.txt`（288 行，5 个入口全 exit=0）+ `day2-spring-source.txt`（6 段源码，行号与输出对撞）。
+快照与取证：`day3-result.txt`（171 行，3 个入口全 exit=0）+ `day3-spring-source.txt`（9 段源码，行号与输出对撞）。
 
 ## 三、今天挖到的五个点
 
-1. **`within(接口)` 是「写窄了」的标准形态，命中 0 且不报错。**
-   `within` 问的是「方法声明在哪个类里」，不是「对象实现了谁」。实测 `within(Shop)` 6 个、`within(Buyer)` 0 个。
+1. **容器不是「造代理」的必要条件。**
+   目标对象在 `main` 里 `new`，没 `refresh`、没后处理器，`place()` 调一次切面照样进 **1** 次。
+   容器只多做三件事：扫包、排序、决定谁该被包。
 
-2. **`execution` 写宽到 `day2..*`，容器直接起不来。**
-   `..` = 「零个或多个子包」，把 `@Configuration` 的 `@Bean` 工厂方法也匹配了。
-   异常链 5 层都指向 `BeanCurrentlyInCreationException`，文案说 circular reference，
-   但**依赖关系一点没绕，绕的是创建顺序**。线索只有栈里那行 `BrokenCfg$$EnhancerBySpringCGLIB.shop(<generated>)`。
-   顺带查到 `@Aspect` 自己反而不受影响 —— `isInfrastructureClass` 用 `isAspect()` 豁免了它。
+2. **`@Aspect` 的产物就是一个 `ProxyFactory`。**
+   `AbstractAutoProxyCreator.createProxy:443` 就是 `new ProxyFactory()` +
+   `copyFrom` + `setTargetSource` + `addAdvisors` —— 和我们手写的四行同构。**没有第 4 种套法。**
 
-3. **`@AfterReturning` / `@AfterThrowing` 都改不了结果。**
-   实测 `ret.append()` 生效、`ret = new StringBuilder()` 不生效（局部引用 vs 共用对象）；
-   异常照抛，源码 `AspectJAfterThrowingAdvice:70` 就是 `throw ex`。
-   只有 `@Around` 有 `proceed()`。
+3. **`@Order` 不是 AOP 链排的，是容器排的。**
+   裸 `ProxyFactory` 里先加 `order=2`、再加 `order=1`，打印顺序仍是「先加的在外层」，`setOrder()` 白写。
+   排序在 `AbstractAdvisorAutoProxyCreator:154 sortAdvisors`，发生在**建代理之前**。
 
-4. **类型接不住 = 静默不执行，两处机制完全一样。**
-   `returning` 用 `isAssignableValue` 判值、`throwing` 用 `isAssignableFrom` 判类型，
-   不匹配就跳过，启动不报错、调用不报错。这是「异常日志有时有有时没有」的常见原因。
+4. **`isRuntime()` 决定切点能不能缓存。**
+   1000 次调用：静态版静态匹配算 **1** 次、三参匹配 **0** 次；动态版三参匹配算 **1000** 次。
+   1 vs 1000 就是「能写 `execution` 就别写 `args`」的量化版。
 
-5. **`@Order` 数字小的在外层；不写就退化成注册顺序。**
-   对调数字进出顺序整体翻转；不写时按注册顺序（用两组反向注册证伪了「按名字排序」）。
-   源码 `AspectJPrecedenceComparator:84` 只对「同切面」做特殊处理，跨切面相等直接返回 0。
+5. **代理不做注入。**
+   手工 `new` 再包一层代理，`@Autowired` 字段还是 `null`；容器里的同一个类是 `repo=jdbc`。
+   代理只加拦截，注入是 `populateBean` 的活 —— 这才是「单测 mock 了仓储、跑起来还 NPE」的来历。
 
-## 四、今天踩的坑（五个，四个是「先写后验」）
+## 四、今天踩的坑（三个，两个是「想当然」）
 
-- **宽切点炸容器，第一反应去查循环依赖。** 异常文案带 `circular reference`，
-  但五层异常全是「工厂方法失败」。看到 `$$EnhancerBySpringCGLIB.shop(<generated>)` 才反应过来是配置类。
-- **`import net.sf.cglib` 一次 16 个「找不到符号」。** Spring 5 把 CGLIB 重打包进了 `spring-core`，
-  包名是 `org.springframework.cglib`，`lib/` 里也没有独立 cglib jar。
-- **测「final 类」时忘了 `setCallback`，先撞 NPE。** `callbacks is null` 把真正的原因盖住了。
-- **`replaceAll` 的替换串里 `$` 是组引用。** 想抹掉 `$$EnhancerBySpringCGLIB$$<hash>` 做去重，
-  抛 `Illegal group reference`，要 `Matcher.quoteReplacement`。
-- **两处文案写反了，都靠实跑抓回来**：
-  ① 「通知抛新异常会把原异常塞进 cause」——那是我自己传的；加了一组不传的对照，
-  实测 `cause = null`、`suppressed = 0`，原异常彻底丢失。
-  ② 「不写 `@Order` 时按切面名排序」——补了反向注册才排除字母序，确认是注册顺序。
+- **`Advice` 不在 `org.springframework.aop`。** 写 `import org.springframework.aop.Advice;`
+  直接 3 个 `cannot find symbol` —— 它在 `org.aopalliance.aop.Advice`。
+  这套「切面 / 通知 / 连接点」的接口最早是 AOP Alliance 定的，Spring 是实现方。
+- **「`Object` 三个方法都不进切面」是想当然。**
+  实测 `toString` 进了 **+1**，只有 `equals` / `hashCode` 是 +0
+  （`JdkDynamicAopProxy:194·198` 提前 `return`）。差一点又把「三个」写进笔记。
+- **`ProxyFactory(target)` 会自动把目标的接口塞进去。** 想让「有接口的类」走 CGLIB，
+  光不写接口没用 —— 构造器里就有 `setInterfaces(getAllInterfaces(target))`（`:49`）。
 
 ## 五、环境备忘
 
-- 跑今天：`./run.sh PointcutForms` / `WidePointcutTrap` / `AdviceTypes` / `AspectOrder` / `CglibProbe`
-  （短名现在会自动在 `day1`/`day2` 里找，脚本按 class 文件是否存在来定位）。
-- **无新增 jar**。CGLIB 在 `spring-core` 里，`aspectjweaver` 已在。
-- 源码取证：`/tmp/w06src` 下解压了 `spring-aop` 与 `spring-core` 的 `-sources.jar`（各 http=200），
-  6 段原文已抄进 `day2-spring-source.txt`。
-- 跑之前别忘了 `export PATH="/c/Program Files/Java/jdk-17/bin:$PATH"`。
+- 跑今天：`./run.sh MiniAop` / `OwnAdvisor` / `FactoryVsAspect`（短名会自动在 day1~day5 里找）。
+- **无新增 jar**。`ProxyFactory` / `NameMatchMethodPointcut` / `DefaultPointcutAdvisor`
+  都在 `spring-aop` 里（`framework` 与 `support` 两个包）。
+- 源码取证沿用 `/tmp/w06src`（`spring-aop` + `spring-core` 的 `-sources.jar` 早已解压）。
+- 跑之前先 `export PATH="/c/Program Files/Java/jdk-17/bin:$PATH"`。
 
 ---
 
 # 下一个时间盒（60 分钟）
 
-**W06 Day 3：手写 mini AOP —— 不用 `@Aspect`，把增强织进去**
+**W06 Day 4：收尾封板 —— 把四天的结论写成断言**
 
-> 这是 `java-48week-plan.md` 第 6 周的硬要求。前两天都在用 `@EnableAspectJAutoProxy`，
-> 所有魔法都在注解后面。今天把注解拿掉，只用 `ProxyFactory` / `MethodInterceptor` / `Advisor`
-> 这三样，看同一个「增强」还能不能织进去 —— 织得进去，就说明 `@Aspect` 只是语法糖；
-> 织不进去的地方，才是它真正替我们做的事。
+> 照 W05 `BoardCheck` 那套：每条结论写成一个断言，任一条不成立就 `exit=1`。
+> 封板的真正意义不是"讲得出"，而是"换个 JDK / Spring 小版本时，有东西会告诉你哪个数字过期了"。
 
 | 时间 | 做什么 | 产出 |
 | -: | :--- | :--- |
-| 10 分钟 | 复述 Day 2：写窄/写宽各什么现象、哪些通知能改结果、`@Order` 谁在外层 | 口头过 |
-| 20 分钟 | **`ProxyFactory` 手工织入**：`addAdvice`（`MethodInterceptor`）→ 调一次看计数；换成 `addAdvisor`（`PointcutAdvisor`）看「有条件的增强」 | `day3/MiniAop.java` |
-| 15 分钟 | **手写一个 `PointcutAdvisor` + `MethodMatcher`**：自己决定哪些方法被拦，不用 `execution` 表达式 | `day3/OwnAdvisor.java` |
-| 10 分钟 | 对照：`ProxyFactory` 的 `setProxyTargetClass(true/false)` 与 `@EnableAspectJAutoProxy(proxyTargetClass)` 是不是一回事 | `day3/FactoryVsAspect.java` |
-| 5 分钟 | 快照 + 笔记 + `today.md` 覆盖 | 三份文件 |
+| 10 分钟 | 复述 Day 3：裸代理三行 / `@Aspect` 多做的三件事 / `isRuntime` 的作用 | 口头过 |
+| 30 分钟 | `day4/BoardCheck`：四天结论写成断言（代理身份 / 切点矩阵 / 通知能力 / 顺序 / CGLIB / mini AOP） | 全绿即封板 |
+| 10 分钟 | 把 `@Transactional` 失效的三种形态各对上一份 AOP 证据（`this` 调用 / 方法不在接口里 / `final` 方法） | 笔记 + 交接 W07 |
+| 10 分钟 | 笔记封板（一句话总结 + 打卡 🟩）、`today.md` 覆盖、`MILESTONES.md` 同步 | 三份文件 |
 
-> 开工先做：确认 `spring-aop` 里的 `ProxyFactory` / `NameMatchMethodPointcut` / `DefaultPointcutAdvisor`
-> 都在（都在 `org.springframework.aop.framework` 与 `org.springframework.aop.support`，不需要新 jar）。
-> 注意 `ProxyFactory` 造出来的是**裸代理**，不经过容器 —— 这一点正好能反证 Day 1 的结论：
-> 代理不需要容器来造，容器只是「替你决定谁该被包」。
-> Day 4 是收尾封板：把四天的结论写成断言（照 W05 的 `BoardCheck` 那套），
-> 并把 `@Transactional` 失效的三种形态各自对上一份 AOP 证据。
+> 开工先做：确认断言里**没有会抖的期望值**（类名带 `$ProxyN` / `$$<hash>`、时间戳、线程数）。
+> 会抖的东西只能断言「类型关系」（`isJdkDynamicProxy` / 父类名 / 计数），不能断言字符串全等。
+> Day 4 之后 W06 封板，W07 事务直接从「事务失效的三种形态」接上，不需要重新热身。

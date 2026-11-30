@@ -9,6 +9,8 @@
 > W05 Day 4 补 Q8 / Q9（多候选的判定链 / `@Resource` 与 `@Autowired` 的报错差别）。
 > W05 Day 5 补 Q10（启动期注入失败的异常链怎么读）+ 修正 Q9 里「完全同一个错」的说法（内层一样、外层不同）。
 > W06 Day 1 补 Q11 / Q12（代理什么时候套上去 + JDK 与 CGLIB 怎么选 / `this.xxx()` 为什么让事务失效）。
+> W06 Day 2 补 Q13 / Q14（切点写错的两个方向 / 五种通知的能力边界）。
+> W06 Day 3 补 Q15 / Q16（不用 `@Aspect` 也能织 + 注解到底替谁干活 / `isRuntime()` 与切点不生效的三层原因）。
 > 「项目案例」是按常见场景写的**讲稿模板**，细节和数字换成自己项目里的真实版本再背。
 
 ## 题目
@@ -762,3 +764,112 @@ catch (Throwable ex) {
 > 讲稿模板：做过一个「统一响应包装」的切面，一开始用 `@AfterReturning` 想把返回值塞进
 > `Result<T>`，写完发现一点效果没有、也不报错。落点：**`@AfterReturning` 是「看一眼」，
 > 要改结果就得用 `@Around`；同理，想吞异常也只有 `@Around` 一条路。**
+
+---
+
+### 15. 不用 `@Aspect` 能不能做 AOP？那注解到底替你做了什么？
+
+**我的回答（自己的话）：**
+
+**能，三行就够；注解替我做的是「选谁」，不是「怎么套」。**
+
+```java
+ProxyFactory pf = new ProxyFactory(target);
+pf.addAdvisor(new DefaultPointcutAdvisor(pointcut, interceptor));
+Object proxy = pf.getProxy();
+```
+
+实测：目标对象在 `main` 里 `new` 的，没有 `ApplicationContext`、没 `refresh`、没后处理器，
+`place()` 调一次切面进 **1** 次，`AopUtils.isAopProxy(proxy)` 为 true、对原始对象为 false。
+所以容器**不是造代理的必要条件**。
+
+**注解多做的三件事**（全在「谁被选中」这一侧）：
+
+| 注解替你做的 | 裸 API 里对应的位置 |
+| :--- | :--- |
+| 扫包：谁身上有切面 | `findCandidateAdvisors` |
+| 排序：`@Order` 生效 | `AbstractAdvisorAutoProxyCreator:154 sortAdvisors` |
+| 选 Bean：谁该被包 | `wrapIfNecessary:328` 里 advisors 为空就原样返回 |
+
+而「套」这个动作本身没有任何第二种写法 —— `AbstractAutoProxyCreator.createProxy:443`：
+
+```java
+ProxyFactory proxyFactory = new ProxyFactory();
+proxyFactory.copyFrom(this);
+proxyFactory.setTargetSource(targetSource);
+proxyFactory.addAdvisors(advisors);
+```
+
+**两个容易讲错的细节：**
+
+1. **`addAdvice(x)` 不是另一种机制**，它就是 `addAdvisor(new DefaultPointcutAdvisor(x))`
+   （`AdvisedSupport:377` → `:398`），默认切点 `Pointcut.TRUE`。所谓「全局增强」= 切点恒真。
+2. **`setOrder()` 在裸 `ProxyFactory` 里不起作用。** 实测先加 `order=2` 再加 `order=1`，
+   打印顺序仍是「先加的在外层」。排序不在链里做，在容器建代理之前做。
+   所以「`@Order` 不生效」先问：这个 advisor 是不是绕开了自动代理？
+
+**面试官可能追问：**
+
+- 「那手工代理的对象里 `@Autowired` 有值吗？」——没有。实测 `repo=null`，
+  而容器里的同一个类是 `repo=jdbc`。**代理只加拦截，注入是 `populateBean` 的活**（W05 Day 2）。
+  这也是「单测里 mock 了仓储、跑起来还是 NPE」的来历。
+- 「什么时候会手工用 `ProxyFactory`？」——需要「只包某一个对象」而不想进容器的场景：
+  给第三方 SDK 的对象加埋点、给已有实例套重试/限流、写框架扩展点。Spring 自己也这么干（`ProxyFactoryBean`）。
+
+**项目里的实际案例：**
+
+> 讲稿模板：做过一个「给外部 HTTP 客户端统一加重试」的功能，客户端实例是 SDK 内部 `new` 的、
+> 拿不到 Bean 定义。落点：**用 `ProxyFactory` 手工包一层 `MethodInterceptor`，
+> 比改成 Spring Bean 侵入性小得多；代价是拿不到 `@Autowired`，依赖得手动 set 进去。**
+
+---
+
+### 16. 自定义切点为什么「每调一次都重新匹配」？切面不生效有哪几层原因？
+
+**我的回答（自己的话）：**
+
+**因为 `isRuntime()` 返回了 `true`。它决定这份判断能不能缓存。**
+
+切点 = `ClassFilter` + `MethodMatcher`。手写一个 matcher 只看方法名时：
+
+```java
+public boolean matches(Method m, Class<?> targetClass) { return m.getName().startsWith("query"); }
+public boolean isRuntime() { return false; }          // ← 能不能缓存就看这一行
+```
+
+实测两组数字（同一套脚手架）：
+
+| 版本 | 一次调用里静态 `matches` | 三参 `matches` | 1000 次调用 |
+| :--- | ---: | ---: | :--- |
+| `isRuntime = false` | 4（四个方法各一次） | **0** | 静态 **1** 次 / 三参 **0** 次 |
+| `isRuntime = true` | 1 | 每调一次问一次 | 静态 **1** 次 / 三参 **1000** 次 |
+
+- `isRuntime()` 为 false 时，**三参 `matches` 永远不会被调用** —— `MethodMatcher` 接口注释原文；
+- 静态结果进 `AdvisedSupport:467` 的 `methodCache`（key = `MethodCacheKey(method)`），所以只算一次；
+- 动态判断没人能替它缓存，每次都在 `ReflectiveMethodInvocation:168` 现算。
+
+这就是「能写 `execution` 就别写 `args`」的量化版：`args()` / `@args` 会把切点变成运行时切点
+（`AspectJExpressionPointcut.isRuntime:353`），1 vs 1000 的差距。
+
+**「切面配了但一个方法都没拦到」有三层原因，全都不报错：**
+
+| 层 | 现象 | 依据 |
+| :--- | :--- | :--- |
+| 1. `ClassFilter` 说 false | 连 `MethodMatcher` 都不问（静态计数 0） | `DefaultAdvisorChainFactory:66` 短路 |
+| 2. 静态 `matches` 说 false | 命中 0，安静 | 切点只是一个 boolean |
+| 3. 静态 true、动态每次 false | 命中 0，但看起来配对了 | 实参不满足条件 |
+
+**面试官可能追问：**
+
+- 「动态匹配有什么是静态做不到的？」——按实参决定拦不拦。实测同一个 `update(String)`：
+  `"x"` 不进切面、`"select * from orders"` 进。这是 `args(...)` 的能力来源。
+- 「那什么时候必须用动态？」——要看实参内容（如「只拦 id 为负数的调用」「只拦 payload 超过 1 KB 的请求」），
+  切点表达式做不到，只能自己写 `MethodMatcher`。
+- 「自定义 matcher 有什么坑？」——很多人为了让三参 `matches` 能被调到，直接把 `isRuntime()` 写成 `true`，
+  于是永久丢掉缓存。**只有真的要看实参时才返回 true。**
+
+**项目里的实际案例：**
+
+> 讲稿模板：做过「只对带幂等键的请求加去重」的切面，切点表达式表达不了「某个参数非空」，
+> 就手写了 `MethodMatcher`。落点：**静态部分筛方法（`isRuntime=false`）+ 动态部分判参数
+> （只在必要时才开 `isRuntime`）**，这样命中率不掉、开销也可控。

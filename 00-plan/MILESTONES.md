@@ -123,6 +123,7 @@ W01 原来的 7 天任务里，有性价比高低之分。重新排序如下：
 > | 2026-11-25 | **W05 Day 5 · 收尾封板** | `day5/BoardCheck`（**把四天的口述结论写成 23 条断言**，FAIL 即 `exit=1`：S1 对象图 3 条 `3 份 → 1 份`、S2 生命周期 4 条（七步顺序 `[ctor, inject(setter), bpp.before, @PostConstruct, afterPropertiesSet, initMethod, bpp.after]` / 销毁三件套 / prototype 造 2 销 0）、S3 作用域 7 条（refresh 后 `1 / 0`、`==` 的 `true / false`、进池 `T/F`、销毁 `1+1 / 0`）、S4 判定链 9 条（NoUnique 原文含三候选名 / 字段名回退 `wechat` / `@Primary` 压名字 `preferred` / `@Qualifier` `alipay` / 两种报错 / 两种外层包装）；实测 **23/23 通过**）+ `day5-result.txt`（85 行）+ `day5-spring-source.txt`（4 段，713 vs 332 行号对撞）+ `pom.xml`（**未用 mvn 验证**：本机无 Maven，只验了 XML 合法）；笔记 W05 第四格答案三段（对象图 / 生命周期 / 边界）+ Day 5 整节（6 小节）+ 一句话总结 + 参考要点 Q10 + 踩坑 3 条 + 面试 4 条 + 打卡；`Spring.md` 9 → **10 题**（Q10 异常链怎么读），**并修正 Q9「完全同一个错」→「内层一样、外层不同」** |
 > | 2026-11-26 | **W06 Day 1 · AOP：代理什么时候套上去**（`w06-spring-aop/` 从 `.gitkeep` 建工程，`lib/` 新增 **`aspectjweaver-1.9.7`**） | `day1/JdkProxy`（**纯 JDK 不引 Spring**，八段：A 不代理 handler 0 次 / B 一次调用 1 次、类名 `jdk.proxy1.$Proxy0` / C **嵌套调用仍 1 次**，业务跑了 3 个方法 / D 代理套代理 2 次 / E 同接口同类、多实现一个接口换 `$Proxy1` / F `hashCode`·`toString`·`equals` **三个都进** handler / G 强转 **CCE** / H package-private 接口 → 代理类落到接口所在包 `com.newt…day1.$Proxy4`）+ `day1/ProxyIdentity`（S1 手工 `new` 的实例 `before=0` / S2 `jdk.proxy2.$Proxy22`、实现 `SpringProxy`+`Advised`+`DecoratingProxy` / **S2b 两个错**：按类型 `NoSuchBeanDefinition`、按名字+类型 `BeanNotOfRequiredType` / S3 before·around·after **1/1/1**、`getThis()==getTarget()` 为 false / S4 `$$EnhancerBySpringCGLIB$$`、父类就是 `GreetingImpl` / S5 无接口自动 CGLIB + **`final sealed()` 增量 0**（静默失效）/ S6 切面自己 `isAopProxy=false` / S7 顺序 `@Around 进入 → @Before → @After → @Around 返回`）+ `day1/SelfInvocation`（S1 `this` **1** 次 / S2 `self` **2** 次 / S3 `currentProxy()` **2** 次 / S4 **三层探针**：`self==bean` false、`TargetSource=ContextAnnotationAutowireCandidateResolver$1`、`getTarget()==bean` true / S5 没开 `exposeProxy` 的 ISE 原文）+ 源码取证 8 段（`DefaultAopProxyFactory:58` / `JdkDynamicAopProxy:126` 同一句 `newProxyInstance` / `:225·239·241` 取链与 proceed / `AopContext:50` NamedThreadLocal / `AopUtils:68-70` 判据 / `buildLazyResolutionProxy:83·93` / `wrapIfNecessary:328·341·351` / JDK `Proxy:309·427` 类缓存）；`day1-result.txt`（189 行）+ `day1-spring-source.txt`（8 段）；笔记 W06 Day 1 整节（8 小节）+ 踩坑 6 条 + 面试 9 条 + 参考要点 Q1~Q3；`Spring.md` 10 → **12 题** |
 > | 2026-11-27 | **W06 Day 2 · 切点与通知的全谱 + 补 CGLIB** | `day2/PointcutForms`（八种切点各配一个 `@Before`，10 次调用打矩阵：`execution buy(String)` 1 / `execution buy(Object)` 1 / `within(Shop)` 6 / `within(shop..*)` **8**（多拦 `Cart#add`·`Cart#size`）/ **`within(Buyer)` 接口 0**（写窄了）/ `args(String)` 4（含 `Shop#buy(Object)` 与 `Warehouse#stock`）/ `args(String,..)` 5 / `@annotation(Traced)` 1；S5 换 JDK 代理后 `within(Shop)` 照样命中 → 切点对着**目标类**算；S6 JDK 代理下 `plain()` 不在接口里，强转 CCE、只能绕真身，两条路都不进切面）+ `day2/WidePointcutTrap`（**宽切点把 `@Configuration` 的 `@Bean` 方法拦了，容器起不来**：异常链 5 层到 `BeanCurrentlyInCreationException`，文案说 circular reference 但实际是创建顺序；线索是栈里 `BrokenCfg$$EnhancerBySpringCGLIB.shop(<generated>)`；修法收到 `day2.shop..*`）+ `day2/AdviceTypes`（S1 `ret.append` 生效 / `ret = new StringBuilder` 不生效·换引用无效改对象有效；S2 `returning=String` 对 `int` **静默不执行**；S3 异常照抛；S4 `throwing` 类型硬过滤；S5 通知抛新异常顶掉原异常且 `cause=null`·`suppressed=0`；S6 只有 `@Around` 能吞；S7 `around-in → before → afterReturning → after → around-return`）+ `day2/AspectOrder`（`@Order(1)` 在外层，对调即翻转；不写 `@Order` 时按**注册顺序**，用反向注册两组证伪「按名字排」）+ `day2/CglibProbe`（`Calc$$EnhancerByCGLIB$$`·父类就是 `Calc` / `sealedAdd` 进 0 次 / final 类 `Cannot subclass final class` / MethodProxy 7.5 ns vs 反射 20.6 ns vs 直接 0.4 ns / Spring CGLIB Bean **构造器 1 次**·Objenesis 绕过构造器 `:62`）；`day2-result.txt`（288 行，5 入口全 exit=0）+ `day2-spring-source.txt`（6 段源码）；笔记 W06 Day 2 整节（9 小节）+ 踩坑 +6 → 13 条 + 面试 +10 → 19 条 + 参考要点 Q4/Q5 + 打卡；`Spring.md` 12 → **14 题**（Q13 切点三种写法的差别 / Q14 两种通知的能力边界）；**W06 四个知识点全勾（第三格 CGLIB 补齐）** |
+> | 2026-11-30 | **W06 Day 3 · 手写 mini AOP**（不用 `@Aspect`） | `day3/MiniAop`（S1 裸代理：`main` 里 `new` 的目标 + `ProxyFactory`，`isAopProxy` 对原始对象 false、对代理 true，`place` 拦截 **1** 次；S2 `addAdvice(x)` 被包成 `DefaultPointcutAdvisor` + `Pointcut.TRUE`；S2b `toString` **+1**、`hashCode` **+0**、`equals` **+0**；S3 `NameMatchMethodPointcut("place")` 三次调用只中 **1** 次；S4 先加 `order=2` 后加 `order=1`，顺序仍是插入顺序 —— **`setOrder` 在裸代理里白写**；S5 默认 `jdk.proxy1.$Proxy0` / `setProxyTargetClass(true)` → CGLIB / 零接口 → CGLIB）+ `day3/OwnAdvisor`（手写 `PointcutAdvisor` + `MethodMatcher`：S1 静态前缀匹配命中 **2/4**；S2 静态版静态 matches **4** 次 / 三参 **0** 次，动态版 **1** / **3**；S3 同一 `update(String)` 短实参不进、长实参进；S4 `ClassFilter=false` → 命中 **0** 且连 matcher 都不问；S5 1000 次调用静态 **1** / **0** vs 动态 **1** / **1000**）+ `day3/FactoryVsAspect`（S1/S2 裸 `ProxyFactory` 与 `@EnableAspectJAutoProxy` 两种形态完全同构；S3 手工织 vs `@Aspect` 织 **1 vs 1**；S4 `repo=null` / `repo=null` / `repo=jdbc`；S5 `createProxy:443 new ProxyFactory()`）+ `day3/Watch`；`day3-result.txt`（171 行，3 入口全 exit=0）+ `day3-spring-source.txt`（9 段源码）；笔记 W06 Day 3 整节（6 小节）+ 踩坑 +4 → 17 条 + 面试 +8 → 27 条 + 参考要点 Q6 + 打卡；`Spring.md` 14 → **16 题**（Q15 不用 `@Aspect` 能不能织 / Q16 `isRuntime()` 与切点不生效的三层原因） |
 >
 > **W02 已封板（2026-11-03）**，六天全部完成。**W03 已封板（2026-11-11）**，四天全部完成。
 > **W04 已封板（2026-11-19）**，两天全部完成 —— 五个知识点全勾。
@@ -132,8 +133,9 @@ W01 原来的 7 天任务里，有性价比高低之分。重新排序如下：
 > （IOC/DI → 生命周期 → 作用域 → 注入取舍 → 封板自检），四个知识点全勾，
 > 工程从 `.gitkeep` 建起、`lib/` 手工放 7 个 jar（Day 2 多了 `javax.annotation-api`），
 > 外加 `pom.xml` 一份（**未用 mvn 验证**）。
-> **W06 · AOP 进行中（Day 2 完成 2026-11-27）**：代理在 `wrapIfNecessary:328` 那一层被套上去，
-> JDK 与 CGLIB 的分界在 `DefaultAopProxyFactory:58`，`this.xxx()` 的失效在纯 JDK 代理里就能证明。
+> **W06 · AOP 进行中（Day 3 完成 2026-11-30）**：代理在 `wrapIfNecessary:328` 那一层被套上去，
+> JDK 与 CGLIB 的分界在 `DefaultAopProxyFactory:58`，`this.xxx()` 的失效在纯 JDK 代理里就能证明；
+> 而「套」这个动作本身只有一种写法 —— `createProxy:443 new ProxyFactory()`。
 >
 > W04 Day 2 最值钱的三条结论（全部有实测数字）：
 >
@@ -431,10 +433,33 @@ MethodProxy 7.5 ns vs 反射 20.6 ns vs 直接 0.4 ns / Spring CGLIB Bean **构�
 （`AspectJPrecedenceComparator:84` 跨切面相等返回 0，靠排序稳定性保住原序）——
 所以「没写 `@Order` 也能用」是侥幸。
 
-下一个时间盒（60 分钟）：**W06 Day 3 · 手写 mini AOP** ——
-① 只用 `ProxyFactory` + `addAdvice(MethodInterceptor)` 把增强织进去，看计数；
-② 换成 `addAdvisor` + 自己写的 `PointcutAdvisor`，验证「有条件增强」；
-③ 对照 `setProxyTargetClass(true)` 与 `@EnableAspectJAutoProxy(proxyTargetClass)` 是不是一回事；
-④ Day 4 收尾：照 W05 `BoardCheck` 的写法把四天结论写成断言，并把 `@Transactional` 失效的
-三种形态（`this` 调用 / 方法不在接口里 / `final` 方法）各对上一份 AOP 实测。
+**W06 Day 3 已完成（2026-11-30）· 手写 mini AOP（不用 `@Aspect`）**：`day3/MiniAop`（S1 裸代理：
+`main` 里 `new` 的目标 + `ProxyFactory`，`isAopProxy(原始对象)=false` / `(代理)=true`，`place` 拦截 **1** 次，
+容器全程不在场；S2 `addAdvice(x)` 被包成 `DefaultPointcutAdvisor` + `Pointcut.TRUE`；
+S2b `toString` **+1**、`hashCode` **+0**、`equals(self)` **+0**；S3 `NameMatchMethodPointcut("place")`
+三次调用只中 **1** 次；S4 先加 `order=2` 再加 `order=1`，顺序仍是插入顺序 —— **`setOrder` 白写**；
+S5 默认 `jdk.proxy1.$Proxy0` / `setProxyTargetClass(true)` → CGLIB 且父类就是目标类 / 零接口 → 自动 CGLIB）
++ `day3/OwnAdvisor`（手写 `PointcutAdvisor` + `MethodMatcher`，不用 `execution` 表达式：S1 静态前缀命中 **2/4**；
+S2 静态版静态 matches **4** 次 / 三参 **0** 次，动态版 **1** / **3**；S3 同一个 `update(String)`，
+`"x"` 不进切面、`"select * from orders"` 进；S4 `ClassFilter=false` → 命中 **0** 且连 matcher 都不问；
+S5 1000 次调用：静态 **1** / **0**，动态 **1** / **1000**）+ `day3/FactoryVsAspect`
+（S1/S2 裸 `ProxyFactory` 与 `@EnableAspectJAutoProxy` 两种形态完全同构；S3 手工织 vs `@Aspect` 织 **1 vs 1**；
+S4 `repo=null` / `repo=null` / `repo=jdbc`；S5 `createProxy:443 new ProxyFactory()`）+ `day3/Watch`。
+产出 `day3-result.txt`（171 行，3 入口全 exit=0）+ `day3-spring-source.txt`（9 段源码）。
+
+三条核心结论：① **容器不是「造代理」的必要条件** —— 它只做「扫包 / 排序 / 选 Bean」，
+「套」这个动作只有一种写法（`createProxy:443` 的 `new ProxyFactory()` + `setTargetSource` + `addAdvisors`），
+而我们手写的三行与它同构；② **`@Order` 是容器排的，不是链排的** ——
+`AbstractAdvisorAutoProxyCreator:154 sortAdvisors` 在**建代理之前**排一次，
+裸 `ProxyFactory` 里链就是插入顺序、`setOrder()` 完全失效，所以「`@Order` 不生效」先看 advisor 有没有绕开自动代理；
+③ **`isRuntime()` 决定切点能不能缓存** —— 返回 `false` 时三参 `matches` 永不调用、结果进
+`AdvisedSupport:467` 的 `methodCache`（1000 次调用只算 1 次），返回 `true` 就每次现算（1000 次算 1000 次），
+这是「能写 `execution` 就别写 `args`」的量化版；顺带记下「代理不做注入」（手工包一层，`@Autowired` 仍是 null）。
+
+下一个时间盒（60 分钟）：**W06 Day 4 · 收尾封板** ——
+① 照 W05 `BoardCheck` 的写法，把四天结论写成断言（代理身份 / 切点矩阵 / 通知能力 / 顺序 / CGLIB / mini AOP），
+任一条不成立就 `exit=1`；② 把 `@Transactional` 失效的三种形态（`this` 调用 / 方法不在接口里 / `final` 方法）
+各对上一份 AOP 实测，作为交接 W07 的接口；③ 笔记封板（一句话总结 + 打卡 🟩）、`today.md` 覆盖、`MILESTONES.md` 同步。
+> ⚠️ 写断言时别把会抖的期望值写死：`$ProxyN` / `$$<hash>` / 时间戳 / 线程数都只能断言「类型关系」，
+> 不能断言字符串全等 —— Day 1/2 的 `ProxyIdentity` 输出已经证明类名编号每次会变。
 时间盒见 `00-plan/today.md`。

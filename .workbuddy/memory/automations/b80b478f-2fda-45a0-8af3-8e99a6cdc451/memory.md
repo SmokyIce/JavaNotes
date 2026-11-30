@@ -317,3 +317,22 @@
   —— 那是我自己传的，加了一组不传的对照才抓到；③ 「不写 `@Order` 按切面名排序」—— 补反向注册才排除字母序。
 - 另两个环境坑：`net.sf.cglib` 不存在（Spring 5 重打包为 `org.springframework.cglib`，`lib/` 无独立 cglib jar）；
   `Enhancer.create()` 不设 callback 会先抛 `callbacks is null` 的 NPE，把 `Cannot subclass final class` 盖住。
+
+## 2026-11-30（第二十次执行 · W06 Day 3 手写 mini AOP）
+- 开工回归：清空 `out/` 重编 w06（18 文件 / 56 class）+ 跑 8 个入口，全 exit=0、行数 58/72/47/62/24/63/59/52
+  与 11-27 逐个一致，**无中断代码**；W06 四个知识点已全勾，`02-code` 只剩 `w07-` 起的 `.gitkeep` → **无遗留需补**。
+  11-27 → 11-30 隔一个周末，按口径不补课。
+- 推进 W06 Day 3：新建 `day3/{MiniAop,OwnAdvisor,FactoryVsAspect,Watch}`，不用 `@Aspect`：
+  裸 `ProxyFactory` 织入（容器不在场）/ `addAdvice` 包成 `DefaultPointcutAdvisor`+`Pointcut.TRUE` /
+  `toString` 进链但 `equals`·`hashCode` 被截 / `NameMatchMethodPointcut` 有条件增强 /
+  **`setOrder` 在裸代理里白写**（排序在容器 `sortAdvisors:154`）/ 手写 `MethodMatcher` 的
+  `isRuntime` 分水岭（1000 次调用静态 1 次 vs 动态 1000 次）/ `ClassFilter` false 时连 matcher 都不问 /
+  手工织 vs 注解织 1 vs 1 / **代理不做注入**（`repo=null` vs `repo=jdbc`）/ `createProxy:443 new ProxyFactory()`。
+- 产出 `day3-result.txt`（171 行）+ `day3-spring-source.txt`（9 段源码）。
+- 同步：W06 笔记 Day 3 整节（6 小节）+ 踩坑 +4 + 面试 +8 + 参考要点 Q6 + 打卡、README（Day 3 三节 + 坑 12~14）、
+  `Spring.md` 14 → **16**、`today.md`（11-30 + 下一时间盒）、`MILESTONES.md`。
+- 收工回归：重编 22 文件 / 78 class，11 入口全 exit=0（多出 68/35/52 三行）。
+- 下次起点：**W06 Day 4 = 收尾封板**（照 W05 `BoardCheck` 写断言；`@Transactional` 失效三形态各对一份 AOP 实测，
+  交接 W07）。提醒：断言里不许写会抖的值（`$ProxyN` / `$$<hash>` / 时间戳 / 线程数）。
+- 本次坑：`Advice` 在 `org.aopalliance.aop`（不在 `org.springframework.aop`）；
+  「Object 三方法都不进切面」错（`toString` 进 1 次）；`ProxyFactory(target)` 自动 `setInterfaces`。

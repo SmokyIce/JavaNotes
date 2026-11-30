@@ -1,0 +1,171 @@
+# W06 Day 3 · 手写 mini AOP · 运行快照
+# 2026-11-30 09:24 生成 · JDK 17.0.12 · Spring 5.3.39
+# 三个入口：MiniAop / OwnAdvisor / FactoryVsAspect
+
+================================================================
+### MiniAop
+================================================================
+MiniAop · 不用 @Aspect，只用 ProxyFactory 把增强织进去
+Spring = 5.3.39
+
+== S1 裸代理：容器全程没有出现 ==
+  目标是 main 里 new 的，没有 ApplicationContext、没有 refresh、没有 BeanPostProcessor
+  代理类       = jdk.proxy1.$Proxy0
+  isAopProxy(target) = false
+  isAopProxy(proxy)  = true
+    [T1] 进入 place
+  place("A-1") = placed:A-1   T1 计数 = 1
+  -> Day 1 的结论要补一句：容器不是「造代理」的必要条件，它只是
+     「替你扫出谁身上有切面、再顺手 new 一个 ProxyFactory」（S5 给源码行）
+
+== S2 addAdvice 被包成了什么 ==
+  advisor = DefaultPointcutAdvisor   pointcut = Pointcut.TRUE   advice = Tagger
+  -> addAdvice(x) 等价于 addAdvisor(new DefaultPointcutAdvisor(x))
+     （AdvisedSupport:377 一路走到 :398 的 new DefaultPointcutAdvisor(advice)）
+     而它默认带的切点是 Pointcut.TRUE —— 恒真，等于「全命中」
+
+== S2b 三个业务方法 + Object 的三个方法，各自进不进拦截器 ==
+    [T1] 进入 place
+    [T1] 进入 cancel
+    [T1] 进入 list
+  三个业务方法之后 T1 = 3
+    [T1] 进入 toString
+  toString()  -> com.newt.java48.w06.day3.Min...  增量 = 1
+  hashCode()  -> 1224836851  增量 = 0
+  equals(self) -> true  增量 = 0
+  -> toString 走完整条链（它是普通 Object 方法，没人给它开后门）；
+     equals / hashCode 被 JdkDynamicAopProxy:194·198 提前截走了
+     （`!this.equalsDefined && AopUtils.isEqualsMethod(method)` → 直接 return equals(...)），
+     所以它们既不进切面、也不会因为「代理包了一层」而入参错位
+
+== S3 addAdvisor + NameMatchMethodPointcut：有条件增强 ==
+    [T2] 进入 place
+  三次调用（place / cancel / list）后 T2 = 1
+  -> 只有 place 命中。cancel / list 既不报错也没有任何提示，
+     这就是 Day 2「切点写窄了」在代码层面的样子 —— 它只是一个 boolean
+
+== S4 两条 advice 的顺序：插入顺序 vs setOrder ==
+  添加顺序 = [advA(order=2), advB(order=1)]
+    [FIRST-added  ] 进入 place
+    [SECOND-added ] 进入 place
+  -> 先打印的是外层。这里 order 完全没起作用，链就是插入顺序：
+     因为排序不在 AOP 链里做，而在容器的 AbstractAdvisorAutoProxyCreator:154 sortAdvisors 做
+     （AnnotationAwareOrderComparator.sort(advisors)，Day 2 的 @Order 就是从这儿来的）
+     addAdvice / addAdvisor 只是 addAdvisorInternal(pos, advisor)，一趟 ArrayList.add
+
+== S5 JDK 还是 CGLIB：flag 从哪儿来 ==
+  [a] ProxyFactory(target)，target 实现了 OrderService
+      类名     = jdk.proxy1.$Proxy0
+      实现的接口 = [interface com.newt.java48.w06.day3.MiniAop$OrderService, interface org.springframework.aop.SpringProxy, interface org.springframework.aop.framework.Advised, interface org.springframework.core.DecoratingProxy]
+      父类     = java.lang.reflect.Proxy
+      isJdkDynamicProxy = true / isCglibProxy = false
+  [b] 同一个 target，再 setProxyTargetClass(true)
+      类名     = com.newt.java48.w06.day3.MiniAop$OrderServiceImpl$$EnhancerBySpringCGLIB$$ba1e7d50
+      父类     = com.newt.java48.w06.day3.MiniAop$OrderServiceImpl
+      instanceof OrderServiceImpl = true
+      isCglibProxy = true
+  [c] 目标没有接口（PlainWorker），什么都不设
+      类名     = com.newt.java48.w06.day3.MiniAop$PlainWorker$$EnhancerBySpringCGLIB$$86d99d5e
+      isCglibProxy = true
+  -> 三种形态对应同一句判据：isProxyTargetClass() || hasNoUserSuppliedProxyInterfaces()
+     [a] false && 有接口 → JDK；[b] true → CGLIB；[c] false 但零接口 → CGLIB
+     和 Day 1 的 DefaultAopProxyFactory:58 是同一句话，区别只在 flag 谁给的：
+     容器有 @EnableAspectJAutoProxy(proxyTargetClass)，裸代理只有 setProxyTargetClass()
+
+一句话：@Aspect 不是必需品 —— ProxyFactory 一个 new、一个 addAdvisor 就能织；注解真正替你做的是「扫包 + 排序 + 决定谁该被包」。
+
+================================================================
+### OwnAdvisor
+================================================================
+OwnAdvisor · 手写 PointcutAdvisor + MethodMatcher
+
+== S1 静态匹配：方法名以 query 开头 ==
+  四次调用（query / queryAll / update / dump）后 counter = 2
+  -> 命中 2/4。update 和 dump 被静默跳过 —— 没有日志、没有异常，
+     和 Day 2 的 within(接口) 是同一个病：切点只是一个返回 false 的 boolean
+
+== S2 isRuntime 的分水岭 ==
+  静态版（isRuntime=false）：静态 matches 被调 4 次，三参 matches 被调 0 次
+  -> 四个方法各问一次静态匹配（2 个命中、2 个不命中，都只问一次），
+     三参 matches 一次都没被调 —— 这就是 MethodMatcher 的约定：
+     isRuntime() 返回 false 时，3 参 matches 永远不会被调用（接口注释原文）
+
+  动态版（isRuntime=true）：静态 matches 1 次，三参 matches 3 次
+  -> 静态只问 1 次（update 这一个方法），三参问了 3 次 —— 每调一次问一次
+     静态匹配的结果被缓存了，动态判断没人能替它缓存
+
+== S3 真动态：同一个方法，实参不同结论不同 ==
+  update("x")                    = updated:x   切面增量 = 0
+  update("select * from orders") = updated:select * from orders   切面增量 = 1
+  -> 这是 args(...) / @args 能做到「按实参决定拦不拦」的原因，
+     也是它贵的原因：每次调用都要重新算一遍（ReflectiveMethodInvocation:168-180 那段 if/else）
+
+== S4 ClassFilter 返回 false ==
+  两次 query 之后 counter = 0，静态 matches 被调 0 次
+  -> ClassFilter 先拦一道，连 MethodMatcher 都不问了（DefaultAdvisorChainFactory:66 的短路）
+     所以「一个切面配了但完全不生效」还有第三个原因：类没说对
+
+== S5 1000 次调用：静态算几次、动态算几次 ==
+  静态版 1000 次 query -> 静态 matches 1 次，三参 matches 0 次，切面进 1000 次
+  动态版 1000 次 update -> 静态 matches 1 次，三参 matches 1000 次，切面进 1000 次
+  -> 1 vs 1，全在 methodCache 里（AdvisedSupport 按 Method 做 key）；
+     1 vs 1000，动态部分每次调用都要重算。这就是「能写 execution 就别写 args」的量化版
+
+一句话：切点 = ClassFilter + MethodMatcher；isRuntime() 决定这份判断能不能缓存，写错它不会报错，只会每调一次多算一次。
+
+================================================================
+### FactoryVsAspect
+================================================================
+FactoryVsAspect · 手工织 vs 注解织
+Spring = 5.3.39
+
+== S1 裸 ProxyFactory：同一个 target，改一个 flag ==
+  默认              : jdk.proxy1.$Proxy0
+                      isJdkDynamicProxy = true / isCglibProxy = false
+                      instanceof PayServiceImpl = false
+  setProxyTargetClass(true) : com.newt.java48.w06.day3.FactoryVsAspect$PayServiceImpl$$EnhancerBySpringCGLIB$$b87551f1
+                      isCglibProxy = true / instanceof PayServiceImpl = true
+
+== S2 容器：注解上的 proxyTargetClass ==
+  @EnableAspectJAutoProxy（默认）        : jdk.proxy1.$Proxy0
+                      isJdkDynamicProxy = true / isCglibProxy = false
+  @EnableAspectJAutoProxy(true)          : com.newt.java48.w06.day3.FactoryVsAspect$PayServiceImpl$$EnhancerBySpringCGLIB$$323cd36c
+                      isCglibProxy = true
+  -> 两者结果与 S1 完全同构：注解只是把同一个 boolean 提前放进了一个后处理器。
+     源码那条链是 @EnableAspectJAutoProxy → AspectJAutoProxyRegistrar →
+     AopConfigUtils.registerAspectJAnnotationAutoProxyCreatorIfNecessary →
+     proxyTargetClass 最终落到 AdvisedSupport.isProxyTargetClass()
+
+== S3 同一次调用、同一个数 ==
+  @Aspect 织的 : pay("N-1") = paid:N-1   计数器 = 1
+  手工织的     : pay("N-1") = paid:N-1   计数器 = 1
+  -> 同一个数、同一个返回值。差别只在「谁来 new 这个 ProxyFactory」:
+     手工：你自己；注解：AbstractAutoProxyCreator 在 Bean 初始化的最后一步替你 new
+
+== S4 手工代理 ≠ 容器：字段注入压根没发生 ==
+  手工 new 的原始对象        : repo=null
+  再套一层 ProxyFactory      : repo=null
+  容器里的那个               : repo=jdbc
+  -> 代理只加拦截，不做注入。依赖注入是容器在 populateBean 那一步干的（W05 Day 2），
+     所以「手工 new + 包一层代理」永远拿不到 @Autowired 的东西 ——
+     这也是为什么单测里 mock 掉了仓储、跑起来还是 NPE 的经典现场
+
+== S5 源码收口：@Aspect 的产物就是一个 ProxyFactory ==
+  AbstractAutoProxyCreator.createProxy:436
+    protected Object createProxy(Class<?> beanClass, @Nullable String beanName,
+        @Nullable Object[] specificInterceptors, TargetSource targetSource) {
+      ...
+      ProxyFactory proxyFactory = new ProxyFactory();     // :443
+      proxyFactory.copyFrom(this);
+      ...
+      proxyFactory.setTargetSource(targetSource);
+  -> 一样的两步：new ProxyFactory + setTargetSource + addAdvisors。
+     我们在 S1/S3 手写的那三行，容器在 createProxy 里原封不动做了一遍。
+
+  于是三天连起来了：
+    Day 1  代理在 wrapIfNecessary:328 被套上（postProcessAfterInitialization）
+    Day 2  切点决定「谁进链」，写宽写窄都不报错
+    Day 3  套的动作就是 new ProxyFactory + addAdvisor —— 没有第 4 种可能
+
+一句话：@Aspect 是语法糖，糖纸底下是 ProxyFactory；注解真正多做的三件事是扫包、排序（sortAdvisors:154）、以及决定谁该被包。
+

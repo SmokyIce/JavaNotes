@@ -8,7 +8,7 @@
 
 **三条规则**：① 60 分钟产出「知识点 / 代码 / 笔记」任意两样即算数，只有「没打开 IDE」才算失败；② **取消补课** —— 断档后从当天该做的那一小步接着走；③ 只细化当前与下一个里程碑。
 
-## 当前状态（2026-11-27）
+## 当前状态（2026-11-30）
 
 M0 封板 10-27；**M1 封板 11-20**；M2 · Spring 内核进行中：**W05 封板 11-25**，**W06 AOP 进行中**。
 
@@ -19,11 +19,11 @@ M0 封板 10-27；**M1 封板 11-20**；M2 · Spring 内核进行中：**W05 封
 | W03 并发（4 天） | ✅ 封板 11-11 |
 | W04 线程池 / CompletableFuture | ✅ 封板 11-19 |
 | W05 Spring IOC/DI（5 天） | ✅ 封板 11-25 |
-| W06 Spring AOP | 🟨 D2 完成 11-27（D1 代理套在 `wrapIfNecessary:328`、分界 `DefaultAopProxyFactory:58`、`this` 1 / `self` 2；**四个知识点全勾**） |
+| W06 Spring AOP | 🟨 D3 完成 11-30（D1 代理套在 `wrapIfNecessary:328`、分界 `DefaultAopProxyFactory:58`、`this` 1 / `self` 2；**四个知识点全勾**） |
 
-- **下一步：W06 Day 3 = 手写 mini AOP**（`ProxyFactory` + `MethodInterceptor` + `Advisor`，不用 `@Aspect`）；
-  Day 4 收尾封板（照 W05 `BoardCheck` 把结论写成断言）。
-- 题库：`Java基础.md` 24、`Java并发.md` 12、`Spring.md` **14**（M2 只要 6 道，已超额）。
+- **下一步：W06 Day 4 = 收尾封板**（照 W05 `BoardCheck` 把四天结论写成断言，并把 `@Transactional`
+  失效三形态各对上一份 AOP 实测，据此交接 W07）。
+- 题库：`Java基础.md` 24、`Java并发.md` 12、`Spring.md` **16**（M2 只要 6 道，已超额）。
 - 已知待办：w05 的 `pom.xml` 已写但**本机没 Maven、未验证**；装 Maven 后要和 `run.sh day5.BoardCheck` 对撞。
 
 ## 目录职责
@@ -76,6 +76,22 @@ M0 封板 10-27；**M1 封板 11-20**；M2 · Spring 内核进行中：**W05 封
 `@Order` 数字小的在外层，不写时按**注册顺序**（`AspectJPrecedenceComparator:84` 跨切面相等返回 0，靠排序稳定性保原序）。
 CGLIB 父类就是目标类；final 类 `Cannot subclass final class`；MethodProxy 7.5 ns vs 反射 20.6 ns vs 直接 0.4 ns；
 **Spring CGLIB Bean 构造器只跑 1 次**（`ObjenesisCglibAopProxy:62` 绕过构造器，`:70-84` 才是兜底）。
+
+**Spring 手写 mini AOP（W06 D3）**：**容器不是造代理的必要条件** —— `main` 里 `new` 的目标 + `ProxyFactory`
+就织得进去（`place` 拦截 1 次，`isAopProxy` 对原始对象 false）。`@Aspect` 的产物就是 `ProxyFactory`
+（`AbstractAutoProxyCreator.createProxy:443` `new ProxyFactory()` + `setTargetSource` + `addAdvisors`），
+注解只多做「扫包 / 排序 / 选 Bean」。`addAdvice(x)` = `addAdvisor(new DefaultPointcutAdvisor(x))`（`AdvisedSupport:377→:398`），
+默认切点 `Pointcut.TRUE` —— **「全局增强」= 切点恒真**。
+**`setOrder()` 在裸 `ProxyFactory` 里白写**：链只按插入顺序（先加的在外层），排序在容器
+`AbstractAdvisorAutoProxyCreator:154 sortAdvisors`（建代理之前），这才是 `@Order` 的真身。
+`Object` 三方法不是一类：`toString` 进链 **+1**，`equals`/`hashCode` 被 `JdkDynamicAopProxy:194·198` 提前 `return`
+（前置条件 `!equalsDefined` / `!hashCodeDefined`，接口自己声明了就照样走切面）。
+切点 = `ClassFilter` + `MethodMatcher`；`ClassFilter` false 时**连 matcher 都不问**（`DefaultAdvisorChainFactory:66` 短路）；
+**`isRuntime()` 决定能否缓存** —— false 时三参 `matches` 永不调用、结果进 `AdvisedSupport:467` 的 `methodCache`
+（1000 次调用只算 1 次），true 则每次现算（1000 次算 1000 次）；动态匹配才做得到「同一方法、实参不同、结论不同」。
+**代理不做注入**：手工 `new` + 包一层代理，`@Autowired` 仍是 `null`（注入是 `populateBean` 的活）。
+`Advice` 在 `org.aopalliance.aop`，`MethodInterceptor`/`MethodInvocation` 在 `org.aopalliance.intercept`（不在 `org.springframework.aop`）。
+`ProxyFactory(target)` 构造器里就 `setInterfaces(getAllInterfaces(target))`（`:49`）—— 「没设接口」≠「没有接口」。
 
 **Spring 生命周期（W05 D2）**：①构造 → ②`BPP.before` → ③`@PostConstruct` → ④`afterPropertiesSet` → ⑤`initMethod` → ⑥`BPP.after`；销毁 ⑦`@PreDestroy` → ⑧`destroy` → ⑨`destroyMethod`；**`@PostConstruct` 是后处理器调的**；属性注入**没有回调**；④ 早于 ⑤ 且重名只跑一次；销毁逆序且**依赖方先死**；**prototype 销毁 0 次**（`!isPrototype()` 在登记阶段就短路）；`@Bean` 默认 `INFER_METHOD` **自动调 `close()`**；BPP 计数表：正常 Bean **2/2**、同批 BPP 与提前创建的 Bean **0/0**；提前创建 → `not eligible for auto-proxying` = **代理套不上 = 事务/异步必然失效**。
 
