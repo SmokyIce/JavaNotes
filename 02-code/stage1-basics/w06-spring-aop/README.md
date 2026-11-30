@@ -31,11 +31,16 @@
 ./run.sh                    # 默认跑 ProxyIdentity
 ./run.sh JdkProxy           # 短名 → 自动在 day1 / day2 里找
 ./run.sh PointcutForms      # 短名 → day2.PointcutForms
+./run.sh BoardCheck         # 短名 → day4.BoardCheck（封板自检，43 条断言）
 ./run.sh day2.AspectOrder   # 全名
 ```
 
 `run.bat` 同款。classpath 是 `out;lib/*`（Windows 分隔符是 `;`，Git Bash 下也别改成 `:`）。
 短名解析是 Day 2 改的：按 `out/…/dayN/<名字>.class` 是否存在来定位，加新的一天不用再改脚本。
+
+> ⚠️ **`run.sh` 不设 PATH** —— 用的是系统默认 JDK（本机 23），而 `out/` 可能是 17 编的，
+> 会报 `UnsupportedClassVersionError: class file version 67.0 … only recognizes up to 61.0`。
+> 跑之前先 `export PATH="/c/Program Files/Java/jdk-17/bin:$PATH"`，换 JDK 前先 `rm -rf out`。
 
 > **新依赖为什么必须单独下**：`spring-aop` 只带 `org.aopalliance` 那套「方法拦截」的骨架，
 > `@Aspect` 注解本身在 `aspectjweaver` 里。少了它，`import org.aspectj.lang.annotation.Aspect` 直接编译不过；
@@ -53,6 +58,7 @@ w06-spring-aop/
 ├── day2-spring-source.txt     源码取证（6 段：AfterReturning / AfterThrowing / @Aspect 豁免 / @Order 比较器 / Objenesis / 切点缓存）
 ├── day3-result.txt            三段实验的完整实测（171 行，3 个入口全 exit=0）
 ├── day3-spring-source.txt     源码取证（9 段：MethodMatcher 契约 / addAdvice 包装 / methodCache / 链工厂 / proceed / createProxy:443 / sortAdvisors:154 / ProxyFactory 构造器 / Object 方法截流）
+├── day4-result.txt            封板自检的完整实测（137 行，43 条断言 43/43 + 事务三形态，2 个入口全 exit=0）
 └── src/main/java/com/newt/java48/w06/
     ├── day1/
     │   ├── Greeting.java          业务接口（含三个 outer*，专给自调用实验）
@@ -76,6 +82,11 @@ w06-spring-aop/
         ├── OwnAdvisor.java        S1~S5：手写 PointcutAdvisor + MethodMatcher，静态 vs 动态匹配
         ├── FactoryVsAspect.java   S1~S5：手工织 vs 注解织 / 代理不做注入 / createProxy:443
         └── Watch.java             一个方法级注解，给 @annotation(...) 当抓手
+    └── day4/
+        ├── BoardCheck.java        封板自检：七段 43 条断言，FAIL 即 exit=1
+        ├── TxShape.java           @Transactional 失效三形态，各配一份「拦截器进没进」的对照
+        ├── probe/                 Ledger（5 个方法各占一种通知边界）/ LedgerImpl / Built（构造器计数 + 无接口）
+        └── tx/                    Order（接口，故意没有 refund/audit）/ OrderImpl / TxCounter（只 count++ 的拦截器）
 ```
 
 ## 三、Day 1 的三段实验
@@ -377,7 +388,40 @@ D 段读数字的规矩：直接调用 0.4 ns 已经贴着 JIT 下限（方法�
 3. **代理不做注入。** 手工 `new` 出来再包一层，`@Autowired` 字段还是 `null`；
    注入是 W05 的 `populateBean` 干的活。这两件事被混在一起，就是「单测里 mock 掉了仓储、跑起来还是 NPE」的现场。
 
-## 六、坑
+## 六、Day 4 的一段实验：把四天结论换成断言
+
+前三天是「跑一段、看输出、写笔记」。最后一天反过来：**先写期望值，再让程序告诉我哪条对不上。**
+
+`day4/BoardCheck` 七段 43 条，任一条不成立就 `System.exit(1)`：
+
+| 段 | 条数 | 钉住的结论 |
+| :--- | ---: | :--- |
+| S1 代理身份 | 9 | `new` 的不吃切面 / JDK 命中 / 按类型 `NoSuchBeanDefinition` + 按名字 `BeanNotOfRequiredType` / `this` 1 · `self` 2 · `currentProxy` 2 |
+| S2 切点矩阵 | 8 | `1 · 1 · 6 · 8 · 0 · 4 · 5 · 1`（就是 Day 2 那张表） |
+| S3 通知能力 | 5 | 换引用无效 / 改对象有效 / 类型不接静默跳过 / 吞不掉 / 只有 `@Around` 能吞 |
+| S4 顺序 | 3 | `Ordered` 四实例：注册 `beta(2)→alpha(1)` 进入仍 `[alpha, beta]`；都不写时 `[zeta, aaa]` |
+| S5 CGLIB | 5 | final 类原文 / 父类就是目标类 / 无接口自动 CGLIB / final 方法 0 vs `run()` 1 / 构造器只跑 1 次 |
+| S6 mini AOP | 10 | 裸织 1 次 / `Pointcut.TRUE` / Object 三方法 **1·0·0** / `setOrder` 白写 / `isRuntime` **1 vs 1000** / 短路 / 不做注入 |
+| S7 交接 | 3 | `@Transactional` 失效三形态，各配 1 次对照 |
+
+**三条写断言的纪律**（都真栽过）：
+
+1. **不断言会抖的值。** `$Proxy22`、`$$<hash>`、时间戳、线程数、耗时只进「实测值」，不进期望值；
+   能钉的只有「类型关系」和「计数」。
+2. **每个 0 次配一个 1 次对照。** 否则分不清「切点没命中」和「代理没生效」—— 后者是第四种故障。
+3. **静态字段先归零。** `TraceAspect.BEFORE` / `Built.CONSTRUCTED` / `Recorder` 的列表都是进程级的。
+
+`day4/TxShape` 是交接 W07 的那半页：三种失效形态各配一个 `pay()` 对照，
+用一个只 `count++` 的 `MethodInterceptor` 替身 —— **只问「拦截器进没进」，不问「回不回滚」**，
+因为本机没有数据库，真 `DataSourceTransactionManager` 拿不到连接就抛异常，测出来的是「连不上库」。
+
+```text
+形态 1  this.pay()            pay    被拦 0 次   对照 pay() 1 次
+形态 2  refund()（不在接口）  refund 被拦 0 次   对照 pay() 1 次
+形态 3  final audit()         audit  被拦 0 次   对照 pay() 1 次
+```
+
+## 七、坑
 
 ### Day 1
 
@@ -447,12 +491,28 @@ D 段读数字的规矩：直接调用 0.4 ns 已经贴着 JIT 下限（方法�
     `setInterfaces(ClassUtils.getAllInterfaces(target))`（`ProxyFactory:49`）。
     要么 `setProxyTargetClass(true)`，要么用空构造 `new ProxyFactory()` 自己控制接口清单。
 
-## 七、待办（W06 继续）
+### Day 4
+
+15. **封板断言第一行就挂 `NoSuchBeanDefinitionException: …LedgerImpl`。**
+    配置里写的明明是 `@Bean public LedgerImpl ledger()`，可 Bean 一旦被 JDK 代理，
+    对外的「类型」就只剩接口列表，`getBean(实现类.class)` 连候选都算不上。
+    修法不是把断言改弱，而是把那两个容器的 `proxyTargetClass` 打开 ——
+    既保住了「按实现类取」的断言，也反证了 Boot 2.x 改默认值的原因。
+    这条 W05 见过一次，那次靠读输出，这次是**断言替我发现的**。
+
+16. **`TxShape` 编译报 `cannot find symbol: variable TxShape`，文件明明在 `day4/` 下。**
+    文件放在 `day4/`，第一行却写着 `package …day4.tx` —— 按 `sources.txt` 编进去的是「另一个包里的类」。
+    手动编译没有 Maven 的目录约定检查，**包声明和文件位置可以完全脱节**，
+    而报错点落在调用方（`BoardCheck`），不在出错的文件上。
+
+## 八、待办（W06 已封板）
 
 - [x] Day 1 · 代理是什么时候套上去的（JDK 代理 / 代理身份 / 自调用）
 - [x] Day 2 · 切点与通知全谱：八种切点写法 + `@AfterReturning` / `@AfterThrowing` / `@Order`，
       外加补掉 Day 1 留的 CGLIB（`Enhancer` / `MethodProxy` / Objenesis）
 - [x] Day 3 · **手写一个 mini AOP**：`ProxyFactory` + `MethodInterceptor` + `Advisor`，
       不用 `@Aspect` 也把增强织进去（`java-48week-plan.md` 第 6 周的硬要求）
-- [ ] Day 4 · 收尾封板 + 接到 W07：`@Transactional` 失效的三种形态各有哪一条 AOP 原理兜底
+- [x] Day 4 · 收尾封板：七段 43 条断言（43/43）+ `TxShape` 把 `@Transactional` 失效三形态交给 W07
+- [x] W06 四个知识点全勾、笔记 🟩 封板、`Spring.md` 16 → 18 题
 - [ ] 仍然没装 Maven：W05 的 `pom.xml` 未验证，W06 也先不写 `pom.xml`
+- [ ] W07 要补依赖：`spring-tx` / `spring-jdbc` + 一个内存库（H2 或 Derby），**本机无 Maven，curl repo1.maven.org**

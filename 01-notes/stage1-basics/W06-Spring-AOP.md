@@ -1,7 +1,7 @@
 # W06 · Spring AOP
 
 > **第一阶段 · 打基础（W01–W12）** ｜ 预计投入 ≈ 7 小时（每天 60 分钟）
-> 状态：🟨 进行中（Day 3 完成 11-30）　｜　开始日期：2026-11-26　｜　完成日期：____-__-__
+> 状态：🟩 已封板（Day 4 完成 11-30）　｜　开始日期：2026-11-26　｜　完成日期：2026-11-30
 
 > 💡 ⚠️ 这周不要只看视频，自己写一个简单 AOP Demo。把 this.xxx() 和 self.xxx() 彻底搞明白。
 
@@ -79,6 +79,23 @@ Day 3（已完成 11-30）  无新增 jar；全部绕开 @EnableAspectJAutoProxy
                        + FactoryVsAspect：S1 裸 ProxyFactory 两种形态 / S2 容器两种注解形态 /
                          S3 手工织 vs @Aspect 织（1 vs 1）/ S4 代理不做注入 / S5 createProxy:443
                        + Watch：一个方法级注解，给 @annotation(...) 当抓手
+
+Day 4（已完成 11-30）  无新增 jar；从「看输出」改成「断期望」
+                       + BoardCheck：七段 43 条断言，任一条不成立就 exit=1
+                         S1 代理身份 9 条（new 的不吃切面 / JDK 命中 / 两个取 Bean 的错 /
+                            this 1 · self 2 · currentProxy 2）
+                         S2 切点矩阵 8 条（1/1/6/8/0/4/5/1，就是 Day 2 那张表）
+                         S3 通知能力 5 条（换引用无效 / 改对象有效 / 类型不接静默跳过 /
+                            @AfterThrowing 吞不掉 / 只有 @Around 能吞）
+                         S4 顺序 3 条（Ordered 四个实例 / 都不写时按注册顺序）
+                         S5 CGLIB 5 条（final 类报错原文 / 父类是谁 / 无接口自动 CGLIB /
+                            final 方法 0 次 / 构造器只跑 1 次）
+                         S6 mini AOP 10 条（裸织 / DefaultPointcutAdvisor + Pointcut.TRUE /
+                            Object 三方法 1·0·0 / setOrder 白写 / isRuntime 1 vs 1000 /
+                            ClassFilter 短路 / 代理不做注入）
+                         S7 交接 3 条（@Transactional 失效三形态，各配 1 次对照）
+                       + TxShape：三种形态的人话版 —— this 调用 / 方法不在接口里 / final 方法
+                       + probe/{Ledger,LedgerImpl,Built} + tx/{Order,OrderImpl,TxCounter}：靶子
 ```
 
 ### Day 1 · 2026-11-26（周四）· 「代理是什么时候套上去的」
@@ -453,9 +470,8 @@ S5 是这轮最值得记的一条：**别指望框架帮你保留原异常**。�
 
 - ~~**手写 mini AOP**（`ProxyFactory` + `MethodInterceptor` + `Advisor`，不用 `@Aspect`）~~
   —— 已完成，见下面 Day 3；
-- **Day 4 收尾封板**：照 W05 `BoardCheck` 的写法把四天结论写成断言，
-  并把 W07 的接口留清楚 —— `@Transactional` 失效的三种形态（`this` 调用 / 方法不在接口里 / `final` 方法），
-  Day 1、Day 2 已经把三条路各留了一份实测。
+- ~~**Day 4 收尾封板**：把四天结论写成断言~~ —— 已完成，见下面 Day 4；
+  交接件 `day4/TxShape.java` 把 `@Transactional` 失效的三种形态各配了一份拦截计数，W07 直接接。
 
 ### Day 3 · 2026-11-30（周一）· 「把 `@Aspect` 拿掉，还能不能织」
 
@@ -606,6 +622,131 @@ public boolean isRuntime() { return false; }      // 能不能缓存，就看这
 `@Autowired` 的字段是 `populateBean` 灌的（W05 Day 2），代理只负责「拦一层」。
 把这两件事混为一谈，就是「单测里 mock 了仓储、跑起来还是 NPE」的来历。
 
+### Day 4 · 2026-11-30（周一，同日第二个时间盒）· 「把结论换成断言」
+
+| 时间 | 做什么 | 产出 |
+| -: | :--- | :--- |
+| 10 分钟 | 复述 Day 3：裸代理三行 / `@Aspect` 多做的三件事 / `isRuntime` 的作用 | 口头过 |
+| 30 分钟 | `day4/BoardCheck`：四天结论写成 43 条断言（代理身份 / 切点矩阵 / 通知能力 / 顺序 / CGLIB / mini AOP） | 43/43，`exit=0` |
+| 10 分钟 | `@Transactional` 失效三形态各配一份 AOP 证据（`this` 调用 / 方法不在接口里 / `final` 方法） | `day4/TxShape.java` |
+| 10 分钟 | 笔记封板（一句话总结 + 打卡 🟩）、`today.md` 覆盖、`MILESTONES.md` 同步 | 三份文件 |
+
+实测快照：`w06-spring-aop/day4-result.txt`（137 行，`BoardCheck` + `TxShape` 全 exit=0）
+
+#### 1. 先给结论：封板不是「讲得出」，是「换台机器它会自己报错」
+
+前三天每个论点都是一段独立 Demo，靠眼睛看输出（189 / 288 / 171 行）。
+今天反过来：**先写期望值，再让程序告诉你哪条对不上**。
+
+```text
+43 / 43 条通过      exit=0
+任一条不成立        exit=1，并且打印 [FAIL] 行 + 实测值
+```
+
+价值不在「今天绿了」——今天本来就是绿的。价值在三个月后：换个 JDK 或 Spring 小版本，
+`within(Shop)` 从 6 变成 5 的那天，有人会告诉你。
+
+七段的结构，正好是这四天的目录：
+
+| 段 | 断言数 | 对应 |
+| :--- | ---: | :--- |
+| S1 代理身份 | 9 | Day 1（`new` 的不吃切面 / JDK 命中 / 两个取 Bean 的错 / `this` 1 · `self` 2 · `currentProxy` 2） |
+| S2 切点矩阵 | 8 | Day 2 那张表：1 / 1 / 6 / 8 / 0 / 4 / 5 / 1 |
+| S3 通知能力 | 5 | Day 2（换引用无效 / 改对象有效 / 类型不接静默跳过 / 吞不掉 / 只有 `@Around` 能吞） |
+| S4 顺序 | 3 | Day 2（`Ordered` 四个实例；都不写时按注册顺序） |
+| S5 CGLIB | 5 | Day 1 + Day 2（final 类原文 / 父类是谁 / 无接口自动 CGLIB / final 方法 0 次 / 构造器 1 次） |
+| S6 mini AOP | 10 | Day 3（裸织 / `Pointcut.TRUE` / Object 三方法 1·0·0 / `setOrder` 白写 / 1 vs 1000 / 短路 / 不做注入） |
+| S7 交接 | 3 | `@Transactional` 失效三形态，各配 1 次对照 |
+
+#### 2. 写断言的三条自我约束
+
+这三条不是风格问题，是前三天各栽过一次换来的：
+
+1. **不许断言会抖的值。** `$ProxyN` 的编号、`$$<hash>`、时间戳、线程数、耗时，
+   一个都不许进期望值 —— 写进 `detail` 里给人看可以，写进 `assert` 里第二天就红了。
+   能断言的只有「类型关系」（`isJdkDynamicProxy` / 父类是谁）和「计数」。
+2. **每个「0 次」都要配一个「1 次」的对照。** 否则 0 次可能只是整条链没穿上 ——
+   那是第四种故障，叫「代理没生效」，和「切点没命中」长得一模一样。
+   今天三处 0 都配了对照：`final` 方法 0 / `run()` 1；三种失效形态 0 / `pay()` 1。
+3. **静态字段先归零再计数。** `TraceAspect.BEFORE`、`Built.CONSTRUCTED`、`Recorder` 的列表
+   全是进程级的，不归零就替上一段付账。
+
+#### 3. 断言化以后才暴露的两件事
+
+**第一件：`getBean(实现类.class)` 会挂 —— 而且是被自己的断言挂掉的。**
+
+写 S4（顺序）时，配置里是 `@Bean public LedgerImpl ledger()`，切面写在 `within(LedgerImpl)` 上，
+跑起来第一行就是：
+
+```text
+NoSuchBeanDefinitionException: No qualifying bean of type '…LedgerImpl' available
+```
+
+原因不是笔误：**Bean 一旦被 JDK 代理，它对外的「类型」就只有接口列表了**。
+`getBean(Class)` 的类型匹配读的是 `getType(beanName)`，拿到的是代理的接口，`LedgerImpl` 连候选都算不上。
+修法两条，我选了第二条：
+
+| 修法 | 代价 |
+| :--- | :--- |
+| 断言里改 `getBean(Ledger.class)` | 断言变弱，测不到「实现类取不到」这件事 |
+| 容器开 `proxyTargetClass = true` | 断言保持「按实现类取」，且反证了 Day 1 那句「Spring Boot 改成 CGLIB 就是为这个」 |
+
+这条 W05 Day 1 见过一次（按实现类取 Bean 的两个错），今天**第二次**撞上。
+差别是：上次靠读输出发现，这次是断言替我发现的 —— 这就是「知道」和「写进断言」的距离。
+
+**第二件：`@Order` 不要求写在类上。**
+
+S4 用的是**同一个切面类的四个实例**，顺序靠 `implements Ordered` 的构造参数：
+
+```java
+@Bean public Recorder beta()  { return new Recorder("beta", 2); }   // 先注册
+@Bean public Recorder alpha() { return new Recorder("alpha", 1); }
+→ 进入 [alpha, beta]    退出 [beta, alpha]
+```
+
+注册顺序和 order 值是反的，结果跟着 order 走 —— 这一组同时证伪了「按注册顺序」；
+另一组（两个都 `LOWEST_PRECEDENCE`，先注册 `zeta`）得到 `[zeta, aaa]`，证伪了「按名字排」。
+
+所以 Day 2 那句「`@Order` 数字小的在外层」要再补一句：**排序看的是 advisor 身上的 order 值，
+不是类上的注解** —— `AnnotationAwareOrderComparator` 既认 `@Order` 也认 `Ordered`。
+
+#### 4. 交接 W07：`@Transactional` 失效的三种形态
+
+`day4/TxShape.java` 用一个只会 `count++` 的 `MethodInterceptor` 当「事务拦截器」的替身，
+问的问题只有一个：**这条链穿上了没有**。
+
+```text
+形态 1  自调用      place() 里写 this.pay()    pay  被拦 0 次   对照 pay() 1 次
+形态 2  方法不在接口里 refund()                被拦 0 次         对照 pay() 1 次
+形态 3  final 方法  audit()                    被拦 0 次         对照 pay() 1 次
+```
+
+为什么不直接用真的 `spring-tx`：本机没有数据库，`DataSourceTransactionManager`
+拿不到连接就抛异常，那样测出来的是「连不上库」，不是「事务有没有开」。
+而三种失效形态**全部发生在代理这一层** —— 拦截器根本没进，后面事务管理器长什么样都无所谓。
+W07 换了真的 `TransactionInterceptor`，要验的是另一个问题：**进去之后回不回滚**。
+
+形态 2 顺带留下一条原文，比任何解释都直接：
+
+```text
+proxy instanceof OrderImpl = false
+(OrderImpl) proxy -> ClassCastException: class jdk.proxy1.$Proxy0 cannot be cast to
+                     class …OrderImpl
+```
+
+**接口里没有的方法，在 JDK 代理下连调用都发不出去** —— 不是「拦不到」，是「根本没有那个入口」。
+这也是为什么 Spring Boot 2.x 把 `proxyTargetClass` 默认改成 `true`：让接口外的方法还有条活路。
+
+#### 5. 跑封板自检的两个环境前提
+
+1. **先 `export PATH="/c/Program Files/Java/jdk-17/bin:$PATH"`。** `run.sh` 自己不设 PATH，
+   用的是系统默认 JDK（本机是 23），而 `out/` 里可能是 17 编的 —— 这时报
+   `UnsupportedClassVersionError: class file version 67.0, this version only recognizes up to 61.0`。
+   我第一次没 export，就撞到这个错，还顺带看到一次 `42 / 43` 的异常结果；
+   固定用 17 之后连跑三次都是 `43 / 43`、`exit=0`。**红了先怀疑环境，再改代码。**
+2. **`out/` 不许混编。** 换 JDK 前先 `rm -rf out`，否则新旧 class 会在同一个目录里并存
+   —— javac 只覆盖它这次编译的文件，不会帮你清理。
+
 ## 四、踩坑与 Bug 复盘
 
 | 现象 | 原因 | 排查过程 | 解决 | 底层原理 |
@@ -626,6 +767,8 @@ public boolean isRuntime() { return false; }      // 能不能缓存，就看这
 | Day 3：`import org.springframework.aop.Advice;` 报 3 个「找不到符号」 | `Advice` 在 `org.aopalliance.aop`，不在 `org.springframework.aop` | javac 一次全列出来，`symbol: class Advice / location: package org.springframework.aop` | 改 import；顺带记住 `MethodInterceptor` / `MethodInvocation` 在 `org.aopalliance.intercept` | 「切面 / 通知 / 连接点」这套接口最早由 AOP Alliance 定义，Spring 是**实现方**，所以接口留在别人的包里 |
 | Day 3：以为 `Object` 的三个方法都不进切面，实测 `toString` 进了 1 次 | 有一半是错的：只有 `equals` / `hashCode` 被特判 | 三段各打一次计数：`toString` +1、`hashCode` +0、`equals(self)` +0 | 结论改成「两个被截、一个没后门」，并补上 `!equalsDefined` 这个前置条件 | `JdkDynamicAopProxy:194·198` 只拦那两个；`toString` 没有特判，走完整条链。**「三个都…」这种量词最容易被实跑推翻** |
 | Day 3：想让「有接口的类」走 CGLIB，只删接口没用 | `ProxyFactory(target)` 构造器里就 `setInterfaces(getAllInterfaces(target))`（`:49`） | 打印 `getClass().getInterfaces()`，接口一个没少 | 要么 `setProxyTargetClass(true)`，要么用空构造自己控接口清单 | 「我没设接口」≠「没有接口」——构造器可能替你设了；要判断代理形态，看 `AopUtils.isJdkDynamicProxy` 而不是看自己写了几行 |
+| Day 4：封板自检第一行就挂 `NoSuchBeanDefinitionException: …LedgerImpl` | Bean 一旦被 JDK 代理，对外的「类型」就只剩接口列表；`getBean(Class)` 读的 `getType()` 拿到的是代理，`LedgerImpl` 连候选都不是 | 断言比我先发现 —— 配置里明明写着 `@Bean public LedgerImpl ledger()` | 把顺序那两组容器的 `proxyTargetClass` 打开，保留「按实现类取」的断言（也顺手反证了 Boot 改默认值的原因） | 这条 W05 Day 1 见过一次（按实现类取 Bean 的两个错）。**「知道」和「写进断言」是两件事**：前者靠读输出，后者每次跑都撞一次 |
+| Day 4：`TxShape` 编译报 `cannot find symbol: variable TxShape`，可文件明明在 `day4/` 下 | 文件放在 `day4/`，但第一行写着 `package …day4.tx`；按 `sources.txt` 编进去的是「另一个包里的类」，同包的 `BoardCheck` 当然看不见 | javac 只说「找不到符号」，没说「包声明不对」 | 把包声明改成 `…day4`，再补三行 import 引用 `…day4.tx.*` | 手动编译（不用 Maven 的目录约定检查）时，**包声明和文件位置可以完全脱节**，而报错点会落在调用方而不是出错的文件上 |
 
 ## 五、面试会怎么问
 
@@ -692,10 +835,25 @@ public boolean isRuntime() { return false; }      // 能不能缓存，就看这
   静态 true 但动态每次 false。三层**全都不报错**。
 - 「代理对象里的 `@Autowired` 字段为什么是 null？」——因为代理只加拦截，不做注入。
   注入是容器 `populateBean` 干的活；手工 `new` 再包一层代理，字段永远是 null（实测 `repo=null`）。
+- 「`@Transactional` 什么情况下不生效？」——先分两层，别混着答：
+  **代理层**（拦截器根本没进）：`this` 自调用、方法不在接口里又是 JDK 代理、`final` 方法（CGLIB 覆写不了）；
+  **事务管理器层**（拦截器进了，但规则不认）：`rollbackFor` 没配而抛了受检异常、
+  方法不是 `public`、事务上下文不跨线程（`@Async` 里）。
+  W06 只证代理层那三条，每条都配了「对照组 1 次」；W07 再证后三条。
+- 「封板为什么要写成断言，写篇总结不行吗？」——总结只能证明「今天讲得出」，
+  断言能证明「换个版本它自己会报错」。43 条里最有价值的是那些**会过期**的数字：
+  `within(Shop)` 命中 6、矩阵 1/1/6/8/0/4/5/1、`isRuntime` 的 1 vs 1000。
+  这些一旦变了，说明 Spring 换了行为，而你不会去重读一遍笔记。
 
 ## 六、一句话总结
 
+> **AOP 只有一种套法 —— `new ProxyFactory()` 加 advisor。`@Aspect` 只多做三件事：扫包、排序、选 Bean；
+> 剩下的一切问题，最后都归结成同一句：调用方手里那个引用，是不是代理。**
 >
+> 往下一层就是这四天的四个数字：代理在 `wrapIfNecessary:328` 换上（`new` 出来的对象 `before=0`）；
+> `this` 1 次 / `self` 2 次 / `currentProxy()` 2 次；切点写窄命中 0、写宽能把容器拦崩；
+> 43 条断言把每一条钉在 `day4/BoardCheck` 里，`@Transactional` 的三种失效形态
+> 不过是同一句「拦截器没进」换了个业务名字。
 
 ---
 
@@ -706,6 +864,7 @@ public boolean isRuntime() { return false; }      // 能不能缓存，就看这
 | 11-26 | 四 | W06 Day 1：代理什么时候套上去 —— 手写 JDK 代理 / 代理身份与选型 / `this` 与 `self` | 65 min | `JdkProxy` + `ProxyIdentity` + `SelfInvocation` + `day1-result.txt`（189 行）+ `day1-spring-source.txt`（8 段） | ✅ |
 | 11-27 | 五 | W06 Day 2：切点与通知全谱 —— 八种切点矩阵 / 写宽炸容器 / `@AfterReturning` 与 `@AfterThrowing` / `@Order` / CGLIB 补课 | 70 min | `PointcutForms` + `WidePointcutTrap` + `AdviceTypes` + `AspectOrder` + `CglibProbe` + `day2-result.txt`（288 行）+ `day2-spring-source.txt`（6 段） | ✅ |
 | 11-30 | 一 | W06 Day 3：手写 mini AOP —— 裸 `ProxyFactory` 织入 / `addAdvice` 包装 / 手写 `PointcutAdvisor` + `MethodMatcher` / `isRuntime` 与缓存 / 手工织 vs 注解织 | 65 min | `MiniAop` + `OwnAdvisor` + `FactoryVsAspect` + `Watch` + `day3-result.txt`（171 行）+ `day3-spring-source.txt`（9 段） | ✅ |
+| 11-30 | 一 | W06 Day 4：收尾封板 —— 四天结论写成 43 条断言 / 三条写断言的纪律 / 事务失效三形态交接 W07 | 55 min | `BoardCheck`（43/43）+ `TxShape` + `probe/` + `tx/` + `day4-result.txt`（137 行） | ✅ |
 
 ---
 
@@ -836,3 +995,42 @@ Object proxy = pf.getProxy();
 
 一句话收口：**AOP 只有一种套法 —— `new ProxyFactory()` 加 advisor；
 剩下的全是「谁被选中」的策略问题。**
+
+**Q7 · 封板为什么写成断言？`@Transactional` 失效三形态怎么和 AOP 对上？**
+
+**先说断言。** 前三天是「跑一段、看输出、写笔记」，输出是**证据但不可复用** —— 换个版本，
+那个数字变了，只有你恰好重新跑一遍才会发现。断言把「结论」变成「回归用例」：
+`day4/BoardCheck` 七段 43 条，任一条不成立就 `exit=1`，并且打印实测值。
+
+三条纪律比断言本身更重要：
+
+| 纪律 | 反例（都真栽过） |
+| :--- | :--- |
+| 不断言会抖的值 | `$Proxy22` 的编号、`$$<hash>`、时间戳、线程数 —— 只进 `detail`，不进期望值 |
+| 每个 0 次配一个 1 次对照 | 「final 方法 0 次」可能是整条链没穿上（= 代理没生效，第四种故障） |
+| 静态字段先归零 | `TraceAspect.BEFORE` / `Built.CONSTRUCTED` 是进程级的，不归零就替上一段付账 |
+
+**再说三形态。** 它们全都发生在**代理这一层**，所以只看「拦截器进没进」就够了，
+不需要数据库、不需要 `spring-tx`：
+
+| 形态 | 长什么样 | 为什么 0 次 | 怎么修 |
+| :--- | :--- | :--- | :--- |
+| 1 自调用 | `place()` 里写 `this.pay()` | `invokevirtual OrderImpl.pay` 直连真身 | 注入自己 / `AopContext.currentProxy()` / 拆 Bean |
+| 2 方法不在接口里 | `refund()` 只写在实现类上 | JDK 代理造出的类里没有这个方法，`(OrderImpl) proxy` 直接 CCE | 让方法进接口，或打开 `proxyTargetClass` |
+| 3 `final` 方法 | `public final String audit()` | CGLIB 生成子类也覆写不了，**启动/调用都不报错** | 去掉 `final`，或换接口代理 |
+
+实测数字（`TxShape`，每种形态都配 `pay()` 对照）：
+
+```text
+形态 1 pay 0 次 / 对照 1 次
+形态 2 refund 0 次 / 对照 1 次
+形态 3 audit 0 次 / 对照 1 次
+```
+
+**为什么不用真的 `DataSourceTransactionManager`**：本机没有库，它拿不到连接就抛异常，
+测出来的是「连不上库」而不是「事务有没有开」。而三种失效都发生在拦截之前 ——
+换什么事务管理器结论都一样。W07 要验的是**另一件事**：拦进去了之后，异常时回不回滚
+（`rollbackFor`、`onlyRead`、嵌套传播），那才需要真的 `spring-tx` + 一个内存库。
+
+所以 W06 到 W07 的接口只有一句：**先确认拦截器进了，再谈事务语义。**
+顺序反过来的话，你会花两小时调传播行为，而真正的问题是方法上那个 `final`。

@@ -336,3 +336,20 @@
   交接 W07）。提醒：断言里不许写会抖的值（`$ProxyN` / `$$<hash>` / 时间戳 / 线程数）。
 - 本次坑：`Advice` 在 `org.aopalliance.aop`（不在 `org.springframework.aop`）；
   「Object 三方法都不进切面」错（`toString` 进 1 次）；`ProxyFactory(target)` 自动 `setInterfaces`。
+
+## 2026-11-30（第二十一次执行 · W06 Day 4 收尾封板，W06 封板）
+- 开工回归：清空 `out/` 重编 w06（22 文件 / 78 class）+ 跑 11 个入口，全 exit=0、行数 72/58/47/62/24/63/59/52/68/35/52
+  与上个时间盒逐个一致，**无中断代码**；`01-notes` 未勾项只剩 W07 起（未解锁）；`02-code` 无空目录 → **无遗留需补**。
+- 推进 W06 Day 4：新建 `day4/{BoardCheck,TxShape}` + `day4/probe/{Ledger,LedgerImpl,Built}` + `day4/tx/{Order,OrderImpl,TxCounter}`。
+  `BoardCheck` 七段 **43 条断言**（S1 9 / S2 8 / S3 5 / S4 3 / S5 5 / S6 10 / S7 3），FAIL 即 `exit=1`；**实测 43/43**。
+  产出 `day4-result.txt`（137 行）+ 2 入口全 exit=0；工程 30 文件 / 108 class，13 入口全绿。
+- 两条新结论：① **Bean 被 JDK 代理后对外类型只剩接口列表** → `getBean(实现类.class)` 抛 `NoSuchBeanDefinition`
+  （断言第一行就挂，W05 见过一次但那次靠读输出）；② **`@Order` 不要求写在类上**，`implements Ordered` 照样排。
+  `day4/TxShape` 交接 W07：事务失效三形态各配 `pay()` 对照，**0 次 / 1 次**。
+- 同步：W06 笔记（Day 4 整节 5 小节 + 一句话总结 + 参考要点 Q7 + 踩坑 +2 + 面试 +2 + 打卡第二行 + 状态 🟩）、
+  README（§六 Day 4 + 坑 15/16 + 目录树 + 待办）、`Spring.md` 16 → **18**、`today.md`（下一时间盒 W07 Day 1）、
+  `MILESTONES.md`（进展行 + W06 封板 + 下一时间盒）、`PROGRESS.md`（6/48）；`MEMORY.md` 压到 14.3 KB。
+- 下次起点：**W07 Day 1 = 事务**。⚠️ 先补依赖 `spring-tx` / `spring-jdbc` + 内存库（H2/Derby），本机无 Maven。
+- 本次坑：① `TxShape` 文件在 `day4/` 但写成 `package …day4.tx` → 报 `cannot find symbol: variable TxShape`，
+  报错落在调用方；② `run.sh` 不设 PATH → 用默认 JDK 23 编、`out/` 里是 17 的 class → `UnsupportedClassVersionError`，
+  期间出现过一次 `42/43` 的异常结果，固定 17 + `rm -rf out` 后连跑三次全绿（已写进笔记「红了先怀疑环境」）。
