@@ -224,32 +224,33 @@ public static void swap(List<?> list, int i, int j) {
 |    时间 | 做什么                                                 | 产出                                   |
 | ----: | :-------------------------------------------------- | :----------------------------------- |
 | 10 分钟 | 复述 Day 1：擦除擦的是实参 / 实参藏在 Signature / 为什么不能 `new T[]` | 口头过，卡住回看 Day 1                       |
-| 20 分钟 | `try-with-resources` 与 `finally` 里 `return` 吞异常     | `day2/TryWithResourcesProbe.java` 五段 |
-| 20 分钟 | 「包装丢栈」到底丢的是什么：cause / suppressed / sneakyThrow      | `day2/ExceptionChainProbe.java` 六段   |
+| 20 分钟 | 带资源的 try（TWR）与 `finally` 里 `return` 吞异常     | `day2/TryWithResourcesProbe.java` 五段 |
+| 20 分钟 | 「包装丢栈」到底丢的是什么：cause / suppressed / 偷抛 sneakyThrow      | `day2/ExceptionChainProbe.java` 六段   |
 | 10 分钟 | 输出：什么时候该包装、什么时候不该                                   | 本节第 8 小节 + 核心问题 Q4 / Q5              |
 
 实测快照：`w02-generics-stream/day2-result.txt`（JDK 17.0.12）
 
-#### 1. TWR：逆序关闭，且主异常一定活下来
+#### 1. TWR（带资源的 try）：后开的先关，主异常一定活下来
 
-关闭顺序是**后开的先关**（`open A → open B → use A → use B → close B → close A`），栈语义。
-理由不是「对称好看」：B 常常依赖 A（B 是 A 上的事务 / A 是 B 的连接池），先关 A 会让 B 的 `close` 拿到坏连接。
+关资源的顺序是**后打开的先关**（`开 A → 开 B → 用 A → 用 B → 关 B → 关 A`），跟栈一个道理。
+不是为了对称好看：B 通常是架在 A 上面的（B 是 A 上的事务、A 是 B 的连接池），
+先把 A 关了，等于把 B 的地基抽走，B 的 `close` 一伸手摸到的就是坏连接。
 
-真正值钱的是异常处理。三件事同时发生时，TWR 的排序是固定的：
+真正值钱的是它处理异常的方式。三件事同时发生时，TWR 的次序是定死的：
 
-| 情况 | 主异常 | close 的异常 |
+| 情况 | 谁当主异常 | 另一个去哪了 |
 | :--- | :--- | :--- |
-| body 抛、close 也抛 | **body 的** | `suppressed` |
-| body 正常、只有 close 抛 | **close 的** | 无（没有东西可压制） |
-| 两个资源都抛 | 最外层 body 的 | 多个 suppressed |
+| try 里抛了、close 也抛了 | **try 里那个** | 压成 `suppressed`（被压制的） |
+| try 里没事、只有 close 抛 | **close 那个** | 没有可压制的对象 |
+| 两个资源都抛 | 最外层 try 里的那个 | 好几个 suppressed |
 
-实测：body 抛 `RuntimeException: 业务代码里炸的`，close 抛 `IllegalStateException: close 阶段自己炸了`，
-catch 到的主异常是前者，`getSuppressed().length = 1`。两个信息都在。
+实测：try 里抛 `RuntimeException: 业务代码里炸的`，close 抛 `IllegalStateException: close 阶段自己炸了`，
+catch 拿到的主异常是前者，`getSuppressed().length = 1`。**两条信息都还在**，只是分了主次。
 
-> 🔍 顺带一个细节：`close()` 声明了受检异常时，它会被「提升」到 TWR 语句上，
-> 写这段代码的人必须 `catch` 或 `throws`，编译器不兜。这在 `CheckedRes` 那段实测过。
+> 🔍 一个容易漏的细节：`close()` 声明了受检异常时，这个异常会被「抬」到 TWR 语句这一层，
+> 写这段代码的人必须自己 `catch` 或 `throws`，编译器不会替你消化。`CheckedRes` 那段实测过。
 
-#### 2. `finally` 里 `return`：异常被「正常返回」吃掉
+#### 2. `finally` 里写 `return`：异常被「正常返回」悄悄抹掉
 
 ```java
 static int swallow() {
@@ -261,82 +262,105 @@ static int swallow() {
 }
 ```
 
-实测返回 `42`：**没有异常、没有日志、没有 suppressed、没有 cause**，调用方完全不知道出过事。
-机制上不是「被 catch 了」，而是 `finally` 里的 `return` 让方法走「正常返回」路径，
-正在冒泡的异常帧被直接丢弃。
+实测返回 `42`：**没有异常、没有日志、没有 suppressed、没有 cause**，调用方根本不知道出过事。
+注意机制：这不是「被 catch 住了」，而是 `finally` 里的 `return` 让方法走了「正常返回」那条路，
+正在往上冒的那个异常就这么被丢掉，一点痕迹都不留。
 
-同一个位置写 `return 2` 还会盖掉 `try` 里的 `return 1`（实测 `overrideReturn()` 返回 2）。
-**javac 对这个写法一句话都不说**，只有 IDE 会标 `return inside finally block`。
+同一位置写 `return 2`，还会把 `try` 里的 `return 1` 顶掉（实测 `overrideReturn()` 返回 2）。
+**javac 对这种写法一个字都不说**，只有 IDE 会标一句 `return inside finally block`。
 
-#### 3. `finally` 里 `throw`：主异常被覆盖，连 suppressed 都没有
+#### 3. `finally` 里抛异常：主异常被顶掉，连 suppressed 都没有
 
-Java 7 之前手写资源关闭就是这个结构：
+Java 7 以前，关资源全靠手写 `finally`，套路就是这样：
 
 ```java
 BadClose bad = new BadClose();
 try {
     throw new RuntimeException("业务异常 A");
 } finally {
-    bad.close();      // 这里抛异常，直接把 A 顶掉
+    bad.close();      // 这里一抛，A 就被顶掉了
 }
 ```
 
 实测 catch 到的是 `IllegalStateException: close 阶段自己炸了`，
-`getSuppressed().length = 0`、`getCause() = null` —— **业务异常 A 彻底消失**。
+`getSuppressed().length = 0`、`getCause() = null` —— **业务异常 A 彻底消失，连个影子都没留**。
 
-线上表现：日志里只有「close 炸了」，业务异常查不到，于是去查连接池，查半天没结果。
-这就是 TWR 被设计出来的**直接原因**：把「关资源」从 `finally` 挪走，由编译器生成
-`try/finally + addSuppressed`，保证主异常不被覆盖。
+线上就是这么翻车的：日志里只剩「close 炸了」，真正的业务异常查不到，于是跑去查连接池，
+查半天没有结果。这正是 TWR 被发明出来的**直接原因**：把「关资源」从 `finally` 里挪走，
+交给编译器生成 `try/finally + addSuppressed`，保证主异常永远不被盖掉。
 
-> 一句话记法：**`finally` 里只允许做「不会抛、不会 return」的收尾**。要关资源就用 TWR。
+> 记住一句就够：**`finally` 里只做「不会抛、不会 return」的收尾**。要关资源，用 TWR。
 
-#### 4. 包装异常：不丢栈，是把栈切成两段
+#### 4. 包装异常：栈没丢，是被切成了两段
 
-「`throw new RuntimeException(e)` 丢栈」这句话只对一半。实测三组：
+「`throw new RuntimeException(e)` 会丢栈」这句话只对一半。实测三组：
 
-| 写法 | 新异常栈深度 / 栈顶 | cause | 结论 |
+| 写法 | 新异常的栈深 / 栈顶停在哪 | cause | 结论 |
 | :--- | :--- | :--- | :--- |
-| `new RuntimeException("…", e)` | 3 / `wrapWithCause:50`（包装那一行） | `IllegalStateException`，深度 5，栈顶 `deepest` | 栈**分两段**，信息最全 |
-| `new RuntimeException("…" + e.getMessage())` | 3 / 同上 | **null** | 真丢栈，连异常类型都没了 |
-| 不包装，直接往上抛 | 4 / `deepest:38` | 无 | 一整段，最好排查 |
+| `new RuntimeException("…", e)` | 3 / `wrapWithCause:50`（就是包装那一行） | `IllegalStateException`，深 5，栈顶在 `deepest` | 栈**分两段**，信息最全 |
+| `new RuntimeException("…" + e.getMessage())` | 3 / 同上 | **null** | 这才是真丢栈，连异常类型都没了 |
+| 不包装，直接往上抛 | 4 / `deepest:38` | 无 | 一整段连到底，最好排查 |
 
-所以准确的表述是：**包装会把「栈」拆成「新异常的上半段 + cause 的下半段」**。
-真正的出错点在下半段 —— 只打新异常的 message，等于只看半截。
+所以准确的说法是：**包装把原来的栈拆成了「新异常的上半段 + cause 的下半段」**。
+真正的出错点在下半段 —— 只打新异常的 message，等于只看了半截卷宗。
 
 #### 5. 日志写法决定还剩多少现场
 
-同一个异常，三种打印方式的体积差 **57 倍**：
+同一个异常，三种打法的体量差 **57 倍**：
 
-| 写法                                         | 字符数 |  行数 | 有没有位置               |
-| :----------------------------------------- | --: | --: | :------------------ |
-| `log.error("查询失败：" + e.getMessage())`      |  11 |   1 | ❌ 连类名都没有            |
-| `log.error("查询失败：" + e)`                   |  39 |   1 | ❌ 只有类名 + message    |
-| `log.error("查询失败", e)` / `printStackTrace` | 634 |   9 | ✅ 含 `Caused by` 两段栈 |
+| 写法 | 字符数 | 行数 | 剩下了什么 |
+| :--- | --: | --: | :--- |
+| `log.error("查询失败：" + e.getMessage())` | 11 | 1 | ❌ 一句 message，连类名都没有 |
+| `log.error("查询失败：" + e)` | 39 | 1 | ❌ 只有类名 + message，没有位置 |
+| `log.error("查询失败", e)` / `printStackTrace` | 634 | 9 | ✅ 全栈 + `Caused by` 两段 |
 
-slf4j 的规则：`{}` 占位符最后一个参数是 `Throwable` 时自动打全栈，**不需要** `e.toString()`；
-反过来写成 `log.error("... {}", e.getMessage())` 就只剩一句话。
+这里的「现场」指排查要用的三样东西：**异常类型、出错位置（哪个类哪一行）、因果链（cause / suppressed）**。
+三样都装在 `Throwable` 对象里，区别只在于你最后交出去的是**整个对象**，还是它的**摘要**。
 
-#### 6. `cause` 与 `suppressed` 的分工
+关键不在「打得简略」，而在于**信息在进日志之前就已经被销毁**：
 
-|              | 语义            | 数量  | 可变性                     |
-| :----------- | :------------ | :-- | :---------------------- |
-| `cause`      | 「因为什么才失败」     | 一对一 | `initCause` 只能补一次，之后不可改 |
-| `suppressed` | 「失败路上还顺手炸了别的」 | 一对多 | 可 add 多个                |
+```java
+log.error("查询失败：" + e);        // 字符串拼接是先执行的
+```
 
-实测两个坑：`addSuppressed(null)` → NPE；`addSuppressed(自己)` → `IllegalArgumentException: Self-suppression not permitted`。
-TWR 关资源走的是 suppressed，正因为 close 的异常不是「失败原因」，只是「失败时的附带损害」。
+`String + Throwable` 会走 `String.valueOf(e)` → `Throwable.toString()`，而 `toString()` 只干一件事：
+拼出 `类名 + ": " + message`。也就是说，**还没等 `log.error` 被调用**，异常就已经被压成一个字符串了，
+栈帧、cause、suppressed 一个都没带过去。日志框架拿到的参数是 `String`，它想打全栈也没有材料。
+所以这不是「格式没配好」，事后改日志级别、加 appender 都救不回来。
 
-#### 7. 受检 / 非受检：编译器只问一句话
+最危险的反而是中间那行。`"查询失败：" + e` 的输出是
+`查询失败：java.lang.IllegalStateException: close 阶段自己炸了` ——
+**看着有类名、有 message、挺像一条正经日志**，代码 review 时最容易被放过。
+但它跟 `getMessage()` 那行是同一个性质：只有一行，定位不到是哪一行代码炸的。
+真正的分界线不是「有没有异常类型」，而是「**有没有栈帧**」。
 
-**「这里有没有可能抛出受检异常，而你没交代？」** 仅此而已。
+正确的规则：**异常对象放在实参最后，不拼、不转、不塞进占位符**。
+slf4j 只在「最后一个参数是 `Throwable`」时才自动打全栈，所以写成 `log.error("... {}", e.getMessage())`
+就只剩一句话，而且 message 为 null 时还可能顺手 NPE。
+拼业务上下文（订单号、用户 id）是应该的，只是别把异常本身拼进去。
 
-- try 里不可能抛 `IOException` 却写 `catch (IOException e)` → 编译错：
+#### 6. `cause` 和 `suppressed` 各管什么
+
+| | 说的是什么 | 数量关系 | 能不能改 |
+| :--- | :--- | :--- | :--- |
+| `cause` | 「因为什么才失败的」 | 一对一 | `initCause` 只能补一次，补完就锁死 |
+| `suppressed` | 「失败路上还顺手炸了别的」 | 一对多 | 可以接着加很多个 |
+
+实测两个坑：`addSuppressed(null)` → NPE；`addSuppressed(自己)` →
+`IllegalArgumentException: Self-suppression not permitted`（不许自己压制自己）。
+TWR 关资源走的是 suppressed，正因为 close 抛的异常不是「失败原因」，只是「失败时的附带损害」。
+
+#### 7. 受检 / 非受检：编译器其实只问一句话
+
+**「这里有没有可能抛出一个受检异常，而你没交代？」** 就这一句，没有别的。
+
+- try 里根本抛不出 `IOException`，你却写 `catch (IOException e)` → 直接编译错：
   `exception IOException is never thrown in body of corresponding try statement`
-- `catch (RuntimeException e)` / `catch (Exception e)` 永远合法，编译器不管非受检异常。
-- 所以「受检」约束的是**调用方必须做决定**，不是「这个错误更严重」。`Error` 和 `RuntimeException` 之外的
-  `Throwable` 子类才受检。
+- `catch (RuntimeException e)` / `catch (Exception e)` 永远合法，编译器不追究非受检异常。
+- 所以「受检」约束的是**调用方必须做决定**，跟「这个错误更严重」没关系。
+  `Error` 和 `RuntimeException` 这两支之外的 `Throwable` 子类，才算受检。
 
-Day 1 的擦除在这儿有一个意外的用处 —— **sneaky throw**：
+Day 1 的擦除在这里有个意外的用处 —— **sneaky throw（偷偷抛）**：
 
 ```java
 private static <T extends Throwable> void sneakyThrow(Throwable t) throws T { throw (T) t; }
@@ -346,30 +370,36 @@ private static void looksInnocent() {                       // 签名上一个 t
 }
 ```
 
-实测：`looksInnocent()` 运行时真的抛出 `java.io.IOException`，`getCause() = null`（不是包装，是原样抛）。
-调用方按签名以为不用处理，实际会收到没声明过的受检异常。这就是 Lombok `@SneakyThrows` 的原理，
-生产代码慎用。
+实测：`looksInnocent()` 运行时真的抛出了 `java.io.IOException`，`getCause() = null`
+（是原样抛出，不是包装）。调用方照着签名以为不用管，实际会收到一个没声明过的受检异常。
+这就是 Lombok `@SneakyThrows` 的原理，生产代码慎用。
 
-#### 8. 什么时候包装，什么时候不包装
+#### 8. 什么时候该包装，什么时候不该
 
-**该包装（并且一定带 cause）**：跨层（DAO 的 `SQLException` 不该漏到 Controller）、
-换异常体系（受检 → 非受检，比如 lambda 里没法写 `throws`）、补上下文（把 orderId 塞进 message）。
+**该包装（并且一定带上 cause）**：
 
-**不该包装**：同层同语义（只多一层 `Caused by`，纯噪音）、只想加日志（打完直接 `throw e`）、
-用 message 替代 cause。
+- 跨层：DAO 里的 `SQLException` 不该漏到 Controller
+- 换异常体系：受检转非受检，比如 lambda 里没法写 `throws`
+- 补上下文：把 orderId 塞进 message，上层才知道是哪个订单出的问题
 
-判断标准一句话：**包装是为了「给上层一个能处理的抽象」，不是为了「显得统一」。**
+**不该包装**：
+
+- 同一层、同一语义：只多一层 `Caused by`，纯噪音
+- 只是想打条日志：打完直接 `throw e` 就好
+- 用 message 代替 cause：把原因抄进文字里，栈就断了
+
+判断标准一句话：**包装是为了「给上层一个能处理的抽象」，不是为了「看起来统一」。**
 
 #### 9. 遗留
 
-- ✅ 异常的性能成本 —— 2026-10-30 补完，`day2/ExceptionCost.java`，见文末「补 · 异常开销」一节。
+- ✅ 异常的性能成本 —— 2026-10-30 补完，`day2/ExceptionCost.java`，见本节「补 · 异常到底有多贵」。
 - ⬜ `Error`（`OutOfMemoryError` / `StackOverflowError`）只提了一句，没做实验；
   「为什么 `catch (Throwable)` 危险」还没展开 —— 等 W13 JVM 内存那块一起补更顺（不补课，到那儿再说）。
 
-#### 10. 补 · 异常开销（2026-10-30）
+#### 10. 补 · 异常到底有多贵（2026-10-30）
 
-Day 2 说「`fillInStackTrace` 贵」但没量。补法是把同一个类跑两遍，只改一个 JVM 参数。
-每用例 5 轮 × 10 万次**取最小值**（原因见下面第 3 条），JDK 17.0.12：
+Day 2 说了「`fillInStackTrace` 贵」，但没量过。补法是同一个类跑两遍，只改一个 JVM 参数。
+每个用例 5 轮 × 10 万次，**取最小值**（为什么必须取最小值，见下面第 3 条），JDK 17.0.12：
 
 | 用例 | 默认 | `-XX:-StackTraceInThrowable` |
 | :--- | ---: | ---: |
@@ -380,17 +410,17 @@ Day 2 说「`fillInStackTrace` 贵」但没量。补法是把同一个类跑两�
 
 三条结论，一条比一条反直觉：
 
-1. **贵的是抓栈，不是抛。** B − A = +29 ns —— 「抛 + 捕」这个动作本身几乎免费；
-   把采集关掉，B 直接掉到 31 ns，差 15 倍。整笔账单在 `Throwable` 构造函数里的 `fillInStackTrace`。
-2. **栈深是线性成本。** C − B = +63 ns 就是多走 5 层栈的代价。线上真实栈深 30~50 层，
-   一次异常几百纳秒到微秒级 —— 这解释了「循环里用异常控流程」为什么会把接口拖慢一个数量级。
-3. **微基准不能只测一轮。** 第一版代码每用例只测一轮，同一段代码两次跑出 **44 ns 和 295 ns**
-   （JIT 还停在 C1 甚至解释执行）。改成多轮取最小值后才稳定。这条比异常本身更值得记：
+1. **贵的是抓栈，不是抛异常。** B − A = +29 ns，「抛 + 捕」这个动作本身几乎免费；
+   把采集关掉，B 直接掉到 31 ns，差 15 倍。整笔账单都付在 `Throwable` 构造函数的 `fillInStackTrace` 里。
+2. **栈越深，成本线性上涨。** C − B = +63 ns，就是多走 5 层栈的代价。线上真实栈深 30~50 层，
+   一次异常几百纳秒到微秒级 —— 这就是「拿异常当流程控制、还写在循环里」会把接口拖慢一个数量级的原因。
+3. **微基准不能只跑一轮。** 第一版每个用例只测一轮，同一段代码两次跑出 **44 ns 和 295 ns**
+   （JIT 还停在 C1，甚至还在解释执行）。改成多轮取最小值才稳定。这条比异常本身更值得记：
    **任何「一次跑出来的耗时」都不可信。**
 
 > `-XX:-StackTraceInThrowable` 只用来做实验，生产绝对不能开 —— 排障全靠那份栈，
-> 关掉之后日志里 `at xxx` 一行都没有。缓存异常（D 那行）同理：栈是第一次创建时的，
-> 出事的时候只能看到一个陈年现场。
+> 关掉之后日志里一行 `at xxx` 都没有。缓存异常（D 那行）同理：栈停在第一次创建的时候，
+> 真出事了你只能看到一个陈年现场。
 
 ---
 
