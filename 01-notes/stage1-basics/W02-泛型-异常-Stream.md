@@ -318,10 +318,10 @@ slf4j 的规则：`{}` 占位符最后一个参数是 `Throwable` 时自动打�
 
 #### 6. `cause` 与 `suppressed` 的分工
 
-| | 语义 | 数量 | 可变性 |
-| :--- | :--- | :--- | :--- |
-| `cause` | 「因为什么才失败」 | 一对一 | `initCause` 只能补一次，之后不可改 |
-| `suppressed` | 「失败路上还顺手炸了别的」 | 一对多 | 可 add 多个 |
+|              | 语义            | 数量  | 可变性                     |
+| :----------- | :------------ | :-- | :---------------------- |
+| `cause`      | 「因为什么才失败」     | 一对一 | `initCause` 只能补一次，之后不可改 |
+| `suppressed` | 「失败路上还顺手炸了别的」 | 一对多 | 可 add 多个                |
 
 实测两个坑：`addSuppressed(null)` → NPE；`addSuppressed(自己)` → `IllegalArgumentException: Self-suppression not permitted`。
 TWR 关资源走的是 suppressed，正因为 close 的异常不是「失败原因」，只是「失败时的附带损害」。
