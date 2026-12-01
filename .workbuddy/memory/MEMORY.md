@@ -8,9 +8,9 @@
 
 **三条规则**：① 60 分钟产出「知识点 / 代码 / 笔记」任意两样即算数，只有「没打开 IDE」才算失败；② **取消补课** —— 断档后从当天该做的那一小步接着走；③ 只细化当前与下一个里程碑。
 
-## 当前状态（2026-11-30）
+## 当前状态（2026-12-01）
 
-M0 封板 10-27；**M1 封板 11-20**；M2 · Spring 内核进行中：**W05 封板 11-25**，**W06 AOP 封板 11-30**（四个时间盒全完成，43 条断言 43/43）。
+M0 封板 10-27；**M1 封板 11-20**；M2 · Spring 内核进行中：**W05 封板 11-25**，**W06 AOP 封板 11-30**（四个时间盒全完成，43 条断言 43/43），**W07 事务 Day 1 完成 12-01**。
 
 | 周 | 状态 |
 | :--- | :--- |
@@ -20,10 +20,10 @@ M0 封板 10-27；**M1 封板 11-20**；M2 · Spring 内核进行中：**W05 封
 | W04 线程池 / CompletableFuture | ✅ 封板 11-19 |
 | W05 Spring IOC/DI（5 天） | ✅ 封板 11-25 |
 | W06 Spring AOP（4 天） | ✅ 封板 11-30（`day4/BoardCheck` 43 条断言） |
+| W07 Spring 事务 | 🟨 Day 1 完成 12-01（8 个形态 8/8 + 传播 P1/P2/P3），`事务隔离` 待 Day 2 |
 
-- **下一步：W07 Day 1 = 事务（`@Transactional` 怎么开）**。动手前先补依赖：`spring-tx` / `spring-jdbc` +
-  一个内存库（H2 或 Derby），本机没 Maven → curl repo1.maven.org。
-- 题库：`Java基础.md` 24、`Java并发.md` 12、`Spring.md` **18**（M2 只要 6 道，已超额）。
+- **下一步：W07 Day 2 = 事务隔离**（H2 两条连接造脏读/不可重复读/幻读，四级别矩阵）。
+- 题库：`Java基础.md` 24、`Java并发.md` 12、`Spring.md` **21**（M2 只要 6 道，已超额）。
 - 已知待办：w05 的 `pom.xml` 已写但**本机没 Maven、未验证**；装 Maven 后要和 `run.sh day5.BoardCheck` 对撞。
 
 ## 目录职责
@@ -50,7 +50,10 @@ M0 封板 10-27；**M1 封板 11-20**；M2 · Spring 内核进行中：**W05 封
 - **Spring 5 用 `javax.*`，Spring 6 才换 `jakarta.*`**，下错包不报错、只是注解静默不执行
 - `@Configuration` 被 CGLIB 代理（`$$EnhancerBySpringCGLIB$$…`），CGLIB 在 `spring-core` 内
 - **手写 CGLIB 包名是 `org.springframework.cglib`**（Spring 5 重打包），不是 `net.sf.cglib`
-- **W07 还需要**：`spring-tx` + `spring-jdbc` + H2/Derby（均未下载）
+- **W07 的 `lib/`（11 个）**：上面前 8 个原样 + `spring-tx-5.3.39`（333,512 B）+ `spring-jdbc-5.3.39`
+  （428,714 B）+ `h2-2.2.224`（2,614,933 B）。**没有 H2 就只能验「拦截器进没进」，验不了「回滚」**
+- H2 用 `jdbc:h2:mem:txdb;DB_CLOSE_DELAY=-1`；`DriverManagerDataSource` 每次 `getConnection()` 新开连接
+  —— 这是「旁观者看不到未提交数据」的前提；反过来 `DataSourceUtils.getConnection()` 拿到的是事务里那条，会骗人
 
 ## 讲课最值钱的实测结论
 
@@ -111,6 +114,20 @@ BPP 计数：正常 Bean **2/2**、同批 BPP 与提前创建 **0/0**；提前�
 `day4/TxShape` 交接 W07：`@Transactional` 失效三形态（`this` 调用 / 方法不在接口里 / `final` 方法）各配 `pay()` 对照
 —— **0 次 / 1 次**，只用「只 count++ 的 `MethodInterceptor`」替身，因为本机没库、真 `DataSourceTransactionManager` 测出的是「连不上库」。
 
+**W07 事务（D1，有 H2 了，全部真实测出）**：**「不滚」是主动提交** —— `TransactionAspectSupport:684-689` 的 `else` 里
+直接 `commit()`（注释原文 *We don't roll back on this exception*），所以受检异常下 `begin=1 commit=1`、
+`isActualTransactionActive()` 仍是 `true`，一切看着正常数据却留库里；判据只有 `DefaultTransactionAttribute:186`
+一行 `RuntimeException || Error`。**`TransactionTemplate` 对同一个受检异常反而会滚**（`:142` catch RuntimeException|Error、
+`:147` catch Throwable → `UndeclaredThrowableException`）—— 同一份代码两套边界，方向相反。
+**传播的本质是「换不换连接」**：REQUIRED `begin=1` 同 `conn`、内层看得见外层未提交行（3 行）、外层回滚内层白干；
+REQUIRES_NEW `begin=2 suspend=1 resume=1`、换 `conn`、内层只看到 2 行、外层回滚带不走（库里留 `[1,2,22]`），
+时间线 `begin#1→suspend#1→begin#2→commit#1→resume#1→rollback#1`；内层 REQUIRED 失败只能
+`doSetRollbackOnly`（`:839-845`）打标记，外层 `catch` 住照样 `UnexpectedRollbackException`（`:867-873`）。
+**`final` 方法在 CGLIB 代理下跑在 Objenesis 造的「空壳」上**（构造器没跑、字段没拷），所以它不只是「没事务」——
+读 `this.ds` 直接 `No DataSource specified`、读 `this.seq` NPE。`getTransaction`/`commit`/`rollback` 都是 **final**，
+装电表只能覆写 protected 的 `doGetTransaction`/`doBegin`/`doCommit`/`doRollback`/`doSuspend`/`doResume`。
+做法：8 个形态统一成「**写一行→失败**」，看脏数据留没留下 —— 事务失效的症状不是「数据没进去」。
+
 ## 工作方式上的硬教训（每条都踩过两次以上）
 
 - **断言先于实测**：反复栽（`sorted` 屏障、`Predicate` 优先级、`monitorenter`、`bppSecond` 的 1/1、栈行号 154 vs 157）。
@@ -134,6 +151,14 @@ BPP 计数：正常 Bean **2/2**、同批 BPP 与提前创建 **0/0**；提前�
 - **JUL logger 名是子类**（`LogFactory.getLog(getClass())`），按父类名压不掉 → 先枚举 `LoggerNames` 查真名。
 - **手动编译时包声明和文件位置可以脱节**（文件在 `day4/`、写的 `package …day4.tx`）→ 报错落在**调用方**
   而不是出错的文件上，只说 `cannot find symbol`。
+- **`System.out` 重定向不看 `-Dfile.encoding`**：JDK 17 用 `sun.stdout.encoding`（默认控制台代码页 GBK），
+  生成快照必须加 `-Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8`，否则 echo 的 UTF-8 和 java 的 GBK 混在一个文件里。
+- **`rm -rf out && javac` 那条命令自己也要 `export PATH`**：`run.sh` 里的 export 只对它那个进程有效，
+  否则用默认 JDK 23 编出 major 67、17 跑就 `UnsupportedClassVersionError`（11-30 踩过，12-01 原样复发）。
+  验法：`javap -v -cp out X | grep major` 应为 **61**。
+- **日志里的数字要么来自变量、要么别写具体值**（`InnerService` 写死 `id=22`，实际是 201）。
+- **实验脚手架比被测对象更容易骗人**：判断「别人能不能看见未提交数据」时，读数据必须**新开连接**，
+  用 `DataSourceUtils.getConnection()` 会拿到自己事务里那条，结论永远是「看不见」。
 
 ## 断档与恢复的口径
 

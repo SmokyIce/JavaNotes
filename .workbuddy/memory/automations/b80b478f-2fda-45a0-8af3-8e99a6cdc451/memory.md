@@ -353,3 +353,27 @@
 - 本次坑：① `TxShape` 文件在 `day4/` 但写成 `package …day4.tx` → 报 `cannot find symbol: variable TxShape`，
   报错落在调用方；② `run.sh` 不设 PATH → 用默认 JDK 23 编、`out/` 里是 17 的 class → `UnsupportedClassVersionError`，
   期间出现过一次 `42/43` 的异常结果，固定 17 + `rm -rf out` 后连跑三次全绿（已写进笔记「红了先怀疑环境」）。
+
+## 2026-12-01（第二十二次执行 · W07 Day 1 事务）
+- 开工回归：清空 `out/` 全量重编 w06（30 文件 / 108 class）+ 跑 11 个入口，全 exit=0、行数 58/72/47/62/24/63/59/52/68/35/52
+  与 11-30 逐个一致，`BoardCheck` 99 行 43/43 仍绿，**无中断代码**；`01-notes` 未勾项只剩 W07 六格（= 今天的任务），
+  `02-code` 只剩 `w07-` 起的 `.gitkeep` → 无遗留需补（w07 从 `.gitkeep` 建工程，已删）。
+- 推进 W07 Day 1：`lib/` 8 → 11 jar（curl 下 `spring-tx 333,512 B` / `spring-jdbc 428,714 B` / `h2 2,614,933 B`，均 http=200）。
+  新建 10 文件：`day1/{TxBasics, PayService, PayServiceImpl, TxShapeRecheck, OuterService, InnerService, Propagation}`
+  + `support/{Db, CountingTxManager, Trace}`。产出 `day1-result.txt`（185 行，3 入口全 exit=0，**8/8 形态符合预期**）
+  + `day1-spring-source.txt`（11 段源码，行号与输出对撞）。
+- 三条新结论：① 「不滚」是**主动提交**（`TransactionAspectSupport:684-689` 的 else 里 `commit()`），
+  受检异常下 `begin=1 commit=1` 而 `isActualTransactionActive()` 仍是 true；`TransactionTemplate` 对同一异常反而滚
+  （`:142/:147` 两个 catch）。② 传播的本质是**换不换连接**（REQUIRED `begin=1` 同 conn 内层看到 3 行；
+  REQUIRES_NEW `begin=2 suspend=1` 换 conn 内层看到 2 行、外层回滚带不走）；内层 REQUIRED 失败只能打 rollback-only，
+  外层 catch 住照样 `UnexpectedRollbackException`。③ **`final` 方法在 CGLIB 下跑在 Objenesis 空壳上**，
+  字段全 null（崩了两次才发现，`seq` → `No DataSource specified`）。
+- 同步：笔记 W07（Day 1 整节 7 小节 + 踩坑 6 + 面试 10 + 参考要点 Q1~Q5 + 勾五格）、工程 README、
+  `Spring.md` 18 → **21**、`today.md`（12-01 + 下一时间盒）、`MILESTONES.md`（进展行 + Day 1 段 + 下一时间盒）、
+  `MEMORY.md`（状态 / jar / 三条结论 / 四条硬教训）。
+- 下次起点：**W07 Day 2 = 事务隔离**（H2 两条连接造脏读/不可重复读/幻读，四级别矩阵；顺带验
+  `@Transactional(isolation=…)` 能不能落到连接上）。⚠️ 结论只能写「H2 上实测」，别等同 MySQL。
+- 本次坑（4 个已进 MEMORY）：`System.out` 重定向不看 `-Dfile.encoding`，要 `-Dsun.stdout.encoding=UTF-8`
+  （否则 echo 的 UTF-8 与 java 的 GBK 混在一个文件里）；`rm -rf out && javac` 那条命令自己也要 export PATH
+  （11-30 踩过、今天原样复发，class major 67 → 必须验 61）；日志写死 `id=22` 实际 201；
+  「旁观者读」必须新开连接，用 `DataSourceUtils.getConnection()` 会拿到事务里那条、实验永远通过。

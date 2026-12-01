@@ -1,0 +1,185 @@
+# W07 Day 1 · 快照（2026-12-01）
+# 环境：JDK 17.0.12 / Spring 5.3.39 / H2 2.2.224 / 无 Maven，纯 javac
+# 编译：export PATH 固定 17 后 rm -rf out && javac -encoding UTF-8 -cp "lib/*"（10 文件 / 15 class，major 61）
+# 运行：java -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8（不加第二个参数，重定向会写成 GBK）
+
+############## 入口 1/3 · TxBasics ##############
+TxBasics · 事务最小闭环（H2 内存库 + 真 DataSourceTransactionManager）
+库：jdbc:h2:mem:txdb;DB_CLOSE_DELAY=-1
+初始：account 两行（alice / bob 各 1000）
+
+== A 裸 JDBC：autocommit = true ==
+  connection.getAutoCommit() = true
+  插入 id=10，既不 commit 也不 rollback
+  旁观者（新连接）看到的行数 = 3    <- 立刻可见，3
+  -> 每条语句自成一个事务。『忘记提交』这种事在 autocommit 下根本不会发生，
+     所以裸 JDBC 最危险的不是漏提交，是**没有边界**：第二条语句失败时，第一条已经落地了。
+
+== B autocommit=false：commit 才是那条线 ==
+  setAutoCommit(false)
+  插入 id=11 之后、commit 之前：
+    同一连接看到 = 3    <- 自己看得见（3）
+    旁观者看到   = 2    <- 别人看不见（2）
+  commit 之后，旁观者看到 = 3    <- 3
+  -> 事务 = 把若干语句圈成一段，commit 之前谁也别想看。
+     「自己看得见、别人看不见」这一条，就是隔离性的最小可观察形态。
+
+== C rollback：数据从未存在过 ==
+  rollback 之前同一连接看到 = 3，rollback 之后 = 2
+  旁观者看到 = 2    <- 2，一行都没多
+  -> rollback 不是「删掉」，是「当作没写过」：连自增 id 都可能被回收。
+
+== D TransactionTemplate：正常返回 -> 提交 ==
+  ask=1 begin=1 commit=1 rollback=0 suspend=0 resume=0
+  旁观者行数 2 -> 3（期望 3）  OK
+  -> 回调里一行都没写 commit，提交是模板替你做的。
+
+== E TransactionTemplate：RuntimeException -> 回滚 ==
+  ask=1 begin=1 commit=0 rollback=1 suspend=0 resume=0
+  旁观者行数 2 -> 2（期望 2）  OK
+  抛出的异常       = java.lang.IllegalStateException
+  -> 未检查异常：模板 catch 住、回滚、再把异常原样抛出。
+
+== F TransactionTemplate：受检异常 -> 也回滚 ==
+  （用 sneaky throw 造一个「方法签名没声明、运行时真的抛出来」的 IOException，
+    现实里对应动态代理把 InvocationTargetException 直接透出去的场景）
+  ask=1 begin=1 commit=0 rollback=1 suspend=0 resume=0
+  旁观者行数 2 -> 2（期望 2）  OK
+  抛出的异常       = java.lang.reflect.UndeclaredThrowableException
+  它包着           = java.io.IOException: 对账失败（受检）
+  -> TransactionTemplate 的 catch 是 Throwable，所以受检异常照样回滚。
+     记住这个反差：同样一个 IOException，套 @Transactional 是**提交**（见 TxShapeRecheck S4）。
+
+
+一句话：事务不是「写得快」，是「要么全在、要么全不在」——
+而这条界线是由 commit 的位置划出来的，不是由注解。
+
+############## 入口 2/3 · TxShapeRecheck ##############
+TxShapeRecheck · @Transactional 的五种失效/失手形态（真拦截器 + 真 H2）
+
+JDK 容器：代理类 = jdk.proxy2.$Proxy18
+          isJdkDynamicProxy = true / isCglibProxy = false
+
+== S0 基线：从外面调 payThenFail() ==
+    进入 payThenFail(S0) 时 isActualTransactionActive = true
+    抛出 IllegalStateException: pay 失败：S0
+    ask=1 begin=1 commit=0 rollback=1 suspend=0 resume=0  行数 -> 2
+
+== S1 自调用：checkout() 里 this.payThenFail() ==
+    进入 checkout(S1) 时 isActualTransactionActive = false
+    进入 payThenFail(S1) 时 isActualTransactionActive = false
+    抛出 IllegalStateException: pay 失败：S1
+    ask=0 begin=0 commit=0 rollback=0 suspend=0 resume=0  行数 -> 3
+
+== S2 方法不在接口里：refundThenFail() ==
+    getBean(PayServiceImpl.class) -> NoSuchBeanDefinitionException
+    进入 refundThenFail(S2) 时 isActualTransactionActive = false
+    绕真身调用后抛出 IllegalStateException: refund 失败：S2
+    ask=0 begin=0 commit=0 rollback=0 suspend=0 resume=0  行数 -> 3
+
+== S4 受检异常：chargeChecked() 上只有默认 @Transactional ==
+    进入 chargeChecked() 时 isActualTransactionActive = true
+    抛出 IOException: 对账失败（受检）
+    ask=1 begin=1 commit=1 rollback=0 suspend=0 resume=0  行数 -> 3
+
+== S5 rollbackFor：chargeCheckedFixed() 标了 @Transactional(rollbackFor = Exception.class) ==
+    进入 chargeCheckedFixed() 时 isActualTransactionActive = true
+    抛出 IOException: 对账失败（受检）
+    ask=1 begin=1 commit=0 rollback=1 suspend=0 resume=0  行数 -> 2
+
+CGLIB 容器：代理类 = com.newt.java48.w07.day1.PayServiceImpl$$EnhancerBySpringCGLIB$$5a0267a1
+           isCglibProxy = true / 父类 = PayServiceImpl
+
+== S3 final 方法：auditThenFail() ==
+    进入 auditThenFail(S3) 时 isActualTransactionActive = false
+    抛出 IllegalStateException: audit 失败：S3
+    ask=0 begin=0 commit=0 rollback=0 suspend=0 resume=0  行数 -> 3
+
+== S3a final 方法 + 读注入字段：auditReadField() ==
+    进入 auditReadField(S3a) 时 isActualTransactionActive = false
+    抛出 IllegalArgumentException: No DataSource specified
+    -> final 方法不被拦截，直接在 Objenesis 造的空壳上跑，壳的 ds 是 null
+    ask=0 begin=0 commit=0 rollback=0 suspend=0 resume=0  行数 -> 2
+
+== S3b CGLIB 对照：同一个代理调 payThenFail() ==
+    进入 payThenFail(S3b) 时 isActualTransactionActive = true
+    抛出 IllegalStateException: pay 失败：S3b
+    ask=1 begin=1 commit=0 rollback=1 suspend=0 resume=0  行数 -> 2
+
+==================== 汇总矩阵 ====================
+形态                                  进入tx   ask  begin commit rollback   行数   期望  结论
+S0 外部调用 payThenFail               true       1      1      0        1    2    2  OK
+    → 对照组：拦截器进了，异常是 RuntimeException -> 回滚
+S1 自调用 this.payThenFail            false      0      0      0        0    3    3  OK
+    → 形态 1：checkout 没标注解，this 调用连拦截器都没进 -> 脏数据   【脏数据留下了】
+S2 方法不在接口里 refundThenFail      false      0      0      0        0    3    3  OK
+    → 形态 2：JDK 代理上没有这个方法，只能绕真身 -> 脏数据   【脏数据留下了】
+S4 受检异常 + 默认 @Transactional     true       1      1      1        0    3    3  OK
+    → 进去了、但 rollbackOn 只认 RuntimeException/Error -> 提交，脏数据   【脏数据留下了】
+S5 受检异常 + rollbackFor=Exception   true       1      1      0        1    2    2  OK
+    → 同一个异常类型，加了 rollbackFor 才滚
+S3 final 方法 auditThenFail           false      0      0      0        0    3    3  OK
+    → 形态 3：CGLIB 子类覆写不了 final -> 脏数据   【脏数据留下了】
+S3a final + 读注入字段                false      0      0      0        0    2    2  OK
+    → CGLIB 空壳：崩在 No DataSource specified（一行也没写进去）
+S3b CGLIB 对照 payThenFail            true       1      1      0        1    2    2  OK
+    → 同一个 CGLIB 代理，非 final 方法被拦 -> 回滚
+
+结果：8 个形态，8 个符合预期，无异常
+
+两条分界线，别混在一起：
+  ① 拦截器进没进     —— S1 / S2 / S3 三个 0 次，三种完全不同的写法，症状一模一样；
+  ② 进去了滚不滚     —— S4 明明 begin=1，照样 commit=1，脏数据留下。
+    所以『加了 @Transactional 就安全』这句话有两个漏洞，一个是代理，一个是异常类型。
+
+############## 入口 3/3 · Propagation ##############
+Propagation · REQUIRED vs REQUIRES_NEW（真 DataSourceTransactionManager + H2）
+outer 一律 @Transactional 且在最后失败；inner 一行代码都不改，只换 propagation
+
+outer 的代理 = com.newt.java48.w07.day1.OuterService$$EnhancerBySpringCGLIB$$19154968
+              isCglibProxy = true（无接口 -> 只能是子类代理，和真实项目里的 Service 一样）
+
+================ P1 REQUIRED：内层加入外层 ================
+    +21.103 ms  outer 进入 REQUIRED      conn@1341404543
+    +23.677 ms  outer 插入 id=11（未提交），然后调 inner.doRequired()
+    +45.664 ms    inner 进入 REQUIRED      conn@1341404543  自己看得到 3 行
+    +46.113 ms  outer 从 inner 返回，事务仍然活跃 = true
+  ---- 事务管理器看到的动作 ----
+     +5.30 ms  begin#1    [main]
+    +46.90 ms  rollback#1 [main]
+  ask=2 begin=1 commit=0 rollback=1 suspend=0 resume=0
+  调用方拿到的异常   = IllegalStateException: 外层失败 -> 整体回滚
+  库里剩下的 id      = [1, 2]
+  -> begin 只有 1 次：内层加入外层，外层回滚把 11 一起带走了。
+
+================ P2 REQUIRES_NEW：内层独立提交 ================
+     +0.836 ms  outer 进入 REQUIRED  conn@1466917878
+     +1.164 ms  outer 插入 id=21（未提交），然后调 inner.doNew()
+     +2.374 ms    inner 进入 REQUIRES_NEW  conn@267814113  自己看得到 2 行   <- 看不到外层的未提交行
+     +2.648 ms    inner 插入 id=22，方法返回时自己提交
+     +4.317 ms  outer 回到外层（被 resume 回来），仍然活跃 = true
+  ---- 事务管理器看到的动作 ----
+     +0.16 ms  begin#1    [main]
+     +1.44 ms  suspend#1  [main]
+     +1.60 ms  begin#2    [main]
+     +2.82 ms  commit#1   [main]
+     +3.97 ms  resume#1   [main]
+     +4.48 ms  rollback#1 [main]
+  ask=2 begin=2 commit=1 rollback=1 suspend=1 resume=1
+  调用方拿到的异常   = IllegalStateException: 外层失败 -> 只回滚外层
+  库里剩下的 id      = [1, 2, 22]
+  -> begin 2 次、suspend 1 次：内层那条连接自己提交了，外层回滚带不走 22。这就是 REQUIRES_NEW 唯一要说的事。
+
+================ P3 内层 REQUIRED 炸 + 外层 catch 住 ================
+     +0.971 ms  outer 进入 REQUIRED  conn@512549200
+     +1.345 ms  outer 插入 id=31
+     +1.673 ms    inner 进入 REQUIRED（本次必炸）conn@512549200
+     +2.087 ms  outer catch 住内层异常：内层失败 —— 以为可以继续
+     +2.293 ms  outer 又插入 id=32，正常返回（不抛任何异常）
+  ---- 事务管理器看到的动作 ----
+     +0.17 ms  begin#1    [main]
+     +2.38 ms  rollback#1 [main]
+  ask=2 begin=1 commit=0 rollback=1 suspend=0 resume=0
+  调用方拿到的异常   = UnexpectedRollbackException: Transaction rolled back because it has been marked as rollback-only
+  库里剩下的 id      = [1, 2]
+  -> 内层把「共享事务」标成了 rollback-only，外层 catch 住异常也改不了这个标记，提交时才炸。

@@ -1,93 +1,102 @@
 ---
 title: 今天做什么
-date: 2026-11-30
-weekday: 周一
+date: 2026-12-01
+weekday: 周二
 milestone: M2 · Spring 内核
-task: W06 Day 4 — 收尾封板（四天结论写成断言）
+task: W07 Day 1 — 事务（@Transactional 怎么开）
 status: 已完成
 ---
 
-# 今天 · 2026-11-30（周一）· 已完成
+# 今天 · 2026-12-01（周二）· 已完成
 
-> 前三天每个论点都是一段独立 Demo，靠眼睛看输出。今天反过来：
-> **先写期望值，再让程序告诉我哪条对不上。**
-> 封板的真正意义不是「讲得出」，而是「换个 JDK / 换个 Spring 小版本时，有东西会告诉你哪个数字过期了」。
+> W06 把「拦截器进没进」证完了，今天换真的 `TransactionInterceptor`，问下一个问题：
+> **进去了之后，滚不滚。**
+> 答案不是一个开关，是两条：`rollbackOn(ex)` 认不认这个异常；内层有没有资格自己回滚。
 
 ## 一、先查的遗留
 
 | 检查项 | 结果 |
 | :--- | :--- |
-| 清空 `out/` 全量重编 w06（22 文件 / 78 class）+ 跑 11 个入口 | ✅ 全 exit=0，行数 72/58/47/62/24/63/59/52/68/35/52 与上一个时间盒逐个一致，无回归 |
-| `01-notes` 里的未勾项 | W06 四个知识点 **全勾**；W07 起是未解锁里程碑 |
-| `02-code` 空目录 | 无（`w07-` 起只有 `.gitkeep`，未解锁，不动） |
-| 上一个时间盒留的四个待办 | ① 43 条断言全绿 ✅；② 事务三形态各配一份 AOP 实测 ✅；③ 笔记封板 ✅；④ `today.md` / `MILESTONES.md` 同步 ✅ |
-| 与上一个时间盒的关系 | 同日第二个时间盒（上午 Day 3 手写 mini AOP），直接续做 Day 4，不涉及补课 |
+| 清空 `out/` 全量重编 w06（30 文件 / 108 class）+ 跑 11 个入口 | ✅ 全 exit=0，行数 58/72/47/62/24/63/59/52/68/35/52 与 11-30 逐个一致，无回归 |
+| `day4/BoardCheck` | ✅ 99 行、43/43、exit=0（封板自检仍绿） |
+| `01-notes` 里的未勾项 | W07 六格全空（= 今天的任务）；W08 起未解锁 |
+| `02-code` 空目录 | `w07-spring-transaction/` 只有 `.gitkeep` → 今天从零建工程（已删 .gitkeep） |
+| 上一个时间盒留的四个待办 | ① 补 `spring-tx`/`spring-jdbc` + 内存库 ✅；② 最小可跑 ✅；③ 三形态复核 ✅；④ 传播 ✅ |
+| 与上一个时间盒的关系 | 11-30 → 12-01 隔一天，直接续做，不涉及补课 |
 
-**结论：无遗留需补**，四项待办全部清掉。
+**结论：无遗留需补**（w06 无中断代码），四项待办全部兑现。
 
-## 二、今天做的三件事
+## 二、今天做的五件事
 
 | # | 做什么 | 产出 |
 | -: | :--- | :--- |
-| 1 | 四天结论写成断言：代理身份 / 切点矩阵 / 通知能力 / 顺序 / CGLIB / mini AOP / 交接 | `day4/BoardCheck.java`（七段 **43 条**，FAIL 即 `exit=1`） |
-| 2 | `@Transactional` 失效三形态，各配一份「拦截器进没进」的对照 | `day4/TxShape.java` + `day4/tx/` |
-| 3 | 靶子与探针：五种通知能力各一个方法、构造器计数、无接口类 | `day4/probe/{Ledger,LedgerImpl,Built}` |
+| 1 | 补依赖：`spring-tx` / `spring-jdbc` / H2，先确认拿得到 `DataSource` 跑得通 `insert` | `lib/` 从 8 个变 11 个 |
+| 2 | 事务最小闭环：裸 JDBC 三段 + `TransactionTemplate` 三段 | `day1/TxBasics.java` |
+| 3 | 8 个形态复核（真拦截器）：三种失效 / 两种异常 / CGLIB 空壳 / 两组对照 | `day1/TxShapeRecheck.java` |
+| 4 | 传播：`REQUIRED` vs `REQUIRES_NEW` + 挂起与提交顺序 | `day1/Propagation.java` |
+| 5 | 脚手架：H2 + 旁观者读法 + 事务管理器电表 + 毫秒时间线 | `day1/support/{Db,CountingTxManager,Trace}` |
 
-快照：`day4-result.txt`（137 行，2 个入口全 exit=0；**43/43 条通过**）。
+快照：`day1-result.txt`（185 行，3 个入口全 exit=0，**8/8 形态符合预期**）
+源码：`day1-spring-source.txt`（11 段，行号与输出逐一对撞）
 
 ## 三、今天挖到的四个点
 
-1. **0 次不算证据，0 次 + 对照 1 次才算。**
-   `final` 方法被拦 0 次、`run()` 1 次；事务三形态各 0 次、`pay()` 各 1 次。
-   否则分不清「切点没命中」和「代理压根没生效」—— 后者是第四种故障，长得一模一样。
+1. **「不滚」是主动提交，不是忽略。**
+   `TransactionAspectSupport:684-689` 的 `else` 分支直接 `commit()`，注释原文
+   「We don't roll back on this exception.」。所以受检异常下 `begin=1` 且 `commit=1`，
+   `isActualTransactionActive()` 还是 `true` —— 一切看起来都正常，数据却留在库里。
 
-2. **断言会替你抓「知道但没真懂」。**
-   写顺序那组时配置里明明写着 `@Bean public LedgerImpl ledger()`，第一行就抛
-   `NoSuchBeanDefinitionException` —— Bean 一旦被 JDK 代理，对外的类型就只剩接口列表。
-   这条 W05 见过一次，那次靠读输出；这次是断言替我发现的。
+2. **同一个 `IOException`，`TransactionTemplate` 滚、`@Transactional` 不滚。**
+   模板有两个 catch（`:142` RuntimeException|Error、`:147` Throwable），后者连受检异常都接；
+   注解只有 `rollbackOn` 一行白名单。**默认值和显式配置，方向相反。**
 
-3. **`@Order` 不要求写在类上。**
-   `Recorder implements Ordered` 的四个实例，注册 `beta(2) → alpha(1)`，进入仍是 `[alpha, beta]`；
-   两个都不写（`LOWEST_PRECEDENCE`）先注册 `zeta`，进入 `[zeta, aaa]`。
-   一组证伪「按注册顺序」，一组证伪「按名字排」。
+3. **传播的本质是「换不换连接」。**
+   `REQUIRED`：`begin=1`、两层同一个 `conn`、内层看得到外层未提交行（3 行）。
+   `REQUIRES_NEW`：`begin=2 suspend=1 resume=1`、`conn` 不同、内层只看到 2 行，
+   外层回滚后库里剩 `[1, 2, 22]`。
 
-4. **断言不许含会抖的值。**
-   `$Proxy22`、`$$<hash>`、时间戳、线程数都只能出现在「实测值」里，不能进期望值。
-   能钉的只有「类型关系」和「计数」。
+4. **`final` 方法在 CGLIB 代理下跑在「空壳」上。**
+   代理是 Objenesis 造的，构造器没跑、字段没拷。所以 `final` 方法里读 `this.ds` 是 `null`
+   —— 不只是「没有事务」，是**当场 `IllegalArgumentException: No DataSource specified`**。
+   这一条是崩了两次才发现的（第一版崩在 `this.seq`）。
 
-## 四、今天踩的坑（两个）
+## 四、今天踩的坑（六个）
 
-- **`getBean(实现类.class)` 被代理打回。** 修法不是改断言，是把那两个容器的 `proxyTargetClass`
-  打开 —— 这样断言保住了「按实现类取」，还顺手反证了 Boot 改默认值的原因。
-- **`TxShape` 编译报 `cannot find symbol: variable TxShape`。** 文件放在 `day4/`，第一行却写着
-  `package …day4.tx`。手动编译没有 Maven 的目录约定检查，包声明和文件位置可以完全脱节，
-  而报错点落在调用方（`BoardCheck`）身上，不在出错的文件上。
+- **`getTransaction` / `commit` / `rollback` 都是 final**，装电表只能覆写 protected 的 `do*` 方法。
+- **快照中文乱码**：`-Dfile.encoding=UTF-8` 管不到 `System.out` 重定向，要加 `-Dsun.stdout.encoding=UTF-8`。
+- **class file version 67.0**：全量重编那步没 `export PATH`，落到默认 JDK 23；`run.sh` 里的
+  `export` 只对它自己那个进程有效。（11-30 刚踩过，今天原样复发一次 —— 已改成「编译和运行分开也要各自固定」）
+- **日志 id 与真实 id 对不上**：`InnerService` 用自增却把日志写死成 `id=22`，实际 `201`。
+- **`Db.count()` 必须新开连接**，否则读到的是自己事务里那条，「别人看不见」永远通过。
+- **矩阵中文对不齐**：`%-34s` 按字符数补空格，中文占两格，要按显示宽度自己补。
 
 ## 五、环境备忘
 
-- 跑今天：`./run.sh BoardCheck` / `./run.sh TxShape`（短名按 class 存在位置解析，day1~day5 都认）。
-- **无新增 jar**。事务这一层只用 `ProxyFactory` + 一个只 `count++` 的 `MethodInterceptor` 替身，
-  真 `spring-tx` 留给 W07。
-- 加文件后先刷新 `sources.txt`（今天是 30 个文件 / 108 个 class）。
-- 跑之前先 `export PATH="/c/Program Files/Java/jdk-17/bin:$PATH"`。
+- 跑今天：`./run.sh TxBasics` / `./run.sh TxShapeRecheck` / `./run.sh Propagation`
+- `lib/` 11 个 jar：W06 的 8 个 + `spring-tx` / `spring-jdbc` / `h2-2.2.224`
+- **H2 用 `jdbc:h2:mem:txdb;DB_CLOSE_DELAY=-1`**，`DriverManagerDataSource` 每次 `getConnection()` 新开一条 ——
+  这是「旁观者视角」能成立的前提
+- 加文件后先刷新 `sources.txt`（今天是 10 个文件 / 15 个 class，major 61）
 
 ---
 
 # 下一个时间盒（60 分钟）
 
-**W07 Day 1：事务 —— `@Transactional` 到底怎么开**
+**W07 Day 2：事务隔离 —— 四级别 × 三种异常读**
 
-> W06 把「拦截器进没进」这一层证完了（三种形态全 0 次，各配 1 次对照）。
-> W07 换真的 `TransactionInterceptor`，问的是**另一个问题：进去了之后回不回滚**。
+> Day 1 把「滚不滚」证完了。明天问的是另一半：**两个事务同时跑的时候，彼此看得见多少。**
+> 这是 `事务隔离` 那一格唯一没勾的知识点，也是唯一必须在库里造出来的东西 —— 光看定义记不住。
 
 | 时间 | 做什么 | 产出 |
 | -: | :--- | :--- |
-| 10 分钟 | 补依赖：`spring-tx` / `spring-jdbc` + 一个内存库（H2 或 Derby）—— 本机无 Maven，curl 下 | `lib/` 多 3~4 个 jar |
-| 15 分钟 | 最小可跑：`DataSourceTransactionManager` + `TransactionTemplate`，手动 begin / commit / rollback 各一次 | `day1/TxBasics` |
-| 20 分钟 | 复核三形态：`this` 调用 / 方法不在接口里 / `final` 方法，配 `rollbackFor` 对照 | `day1/TxShapeRecheck` |
-| 10 分钟 | `REQUIRED` vs `REQUIRES_NEW` 的挂起与提交顺序（打时间戳） | `day1/Propagation` |
+| 10 分钟 | 复述 Day 1：`begin` 次数判传播 / `rollbackOn` 判滚不滚 / 空壳 final | 口头过 |
+| 15 分钟 | 两条连接造脏读：`READ_UNCOMMITTED` 读未提交 vs `READ_COMMITTED` 读不到 | `day2/IsolationLevels` |
+| 15 分钟 | 不可重复读 + 幻读：同一条 SQL 在事务内读两次，中间让另一个事务改 / 插 | 同上，两组对照 |
+| 10 分钟 | 四个级别各跑一遍，出矩阵：脏读 / 不可重复读 / 幻读 各挡不挡 | `day2-result.txt` |
 | 5 分钟 | 快照 + 笔记 + `today.md` 覆盖 | 三份文件 |
 
-> 开工先确认：**能不能真的拿到 `DataSource`、跑出一条 `insert`**。
-> 拿不到库就只做「拦截器进没进」这一层，别硬写「回滚」的结论 —— 那种结论没有证据。
-> 这也是 W06 封板时留下的那句话：**先确认拦截器进了，再谈事务语义**；顺序反了会白花两小时。
+> ⚠️ H2 的默认隔离级别是 `READ_COMMITTED`，且 `SERIALIZABLE` 的实现和 MySQL 不同 ——
+> 结论要写「H2 上实测」，别直接等同于 MySQL。真想对 MySQL 的 `REPEATABLE_READ` 下结论，
+> 得等 W11 或者本地起一个 MySQL 容器。
+> 另外：造脏读需要 `SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL ...` 这种**连接级**设置，
+> 不是 `@Transactional` 的属性 —— 顺便验一下 `@Transactional(isolation = ...)` 到底能不能落到连接上。

@@ -1,0 +1,168 @@
+# W07 Day 1 · Spring 5.3.39 源码对照（spring-tx-5.3.39-sources.jar，行号原件）
+# 下载：curl repo1.maven.org/maven2/org/springframework/spring-tx/5.3.39/spring-tx-5.3.39-sources.jar
+# 用法：每一段行号都能和 day1-result.txt 里的现象一一对上，不是背的。
+
+================================================================
+[1] TransactionInterceptor:112-119  拦截器入口 —— 只做一件事：转给 invokeWithinTransaction
+================================================================
+	public Object invoke(MethodInvocation invocation) throws Throwable {
+		// Work out the target class: may be {@code null}.
+		// The TransactionAttributeSource should be passed the target class
+		// as well as the method, which may be from an interface.
+		Class<?> targetClass = (invocation.getThis() != null ? AopUtils.getTargetClass(invocation.getThis()) : null);
+
+		// Adapt to TransactionAspectSupport's invokeWithinTransaction...
+		return invokeWithinTransaction(invocation.getMethod(), targetClass, new CoroutinesInvocationCallback() {
+
+================================================================
+[2] TransactionAspectSupport:336-343  第一步：取方法上的事务属性；取不到就退化成普通调用
+================================================================
+	protected Object invokeWithinTransaction(Method method, @Nullable Class<?> targetClass,
+			final InvocationCallback invocation) throws Throwable {
+
+		// If the transaction attribute is null, the method is non-transactional.
+		TransactionAttributeSource tas = getTransactionAttributeSource();
+		final TransactionAttribute txAttr = (tas != null ? tas.getTransactionAttribute(method, targetClass) : null);
+		final TransactionManager tm = determineTransactionManager(txAttr);
+
+
+================================================================
+[3] TransactionAspectSupport:382-408  事务的全部就这四行
+    382 createTransactionIfNecessary      -> getTransaction（begin）
+    388 invocation.proceedWithInvocation  -> 调真身
+    392 completeTransactionAfterThrowing  -> 异常时决定滚不滚
+    407 commitTransactionAfterReturning   -> 正常返回时提交
+================================================================
+			TransactionInfo txInfo = createTransactionIfNecessary(ptm, txAttr, joinpointIdentification);
+
+			Object retVal;
+			try {
+				// This is an around advice: Invoke the next interceptor in the chain.
+				// This will normally result in a target object being invoked.
+				retVal = invocation.proceedWithInvocation();
+			}
+			catch (Throwable ex) {
+				// target invocation exception
+				completeTransactionAfterThrowing(txInfo, ex);
+				throw ex;
+			}
+			finally {
+				cleanupTransactionInfo(txInfo);
+			}
+
+			if (retVal != null && vavrPresent && VavrDelegate.isVavrTry(retVal)) {
+				// Set rollback-only in case of Vavr failure matching our rollback rules...
+				TransactionStatus status = txInfo.getTransactionStatus();
+				if (status != null && txAttr != null) {
+					retVal = VavrDelegate.evaluateTryFailure(retVal, txAttr, status);
+				}
+			}
+
+			commitTransactionAfterReturning(txInfo);
+			return retVal;
+
+================================================================
+[4] TransactionAspectSupport:664-671  异常时只问一句话：rollbackOn(ex) 是 true 吗
+================================================================
+	protected void completeTransactionAfterThrowing(@Nullable TransactionInfo txInfo, Throwable ex) {
+		if (txInfo != null && txInfo.getTransactionStatus() != null) {
+			if (logger.isTraceEnabled()) {
+				logger.trace("Completing transaction for [" + txInfo.getJoinpointIdentification() +
+						"] after exception: " + ex);
+			}
+			if (txInfo.transactionAttribute != null && txInfo.transactionAttribute.rollbackOn(ex)) {
+				try {
+
+================================================================
+[5] TransactionAspectSupport:684-689  ★ S4 的元凶：根本不是回滚分支，是 else 里的 commit
+    受检异常走的就是这个 else —— 「不滚」不是被忽略，是明确地提交了
+================================================================
+			else {
+				// We don't roll back on this exception.
+				// Will still roll back if TransactionStatus.isRollbackOnly() is true.
+				try {
+					txInfo.getTransactionManager().commit(txInfo.getTransactionStatus());
+				}
+				catch (TransactionSystemException ex2) {
+
+================================================================
+[6] DefaultTransactionAttribute:184-188  默认规则只有两类，受检异常不在其中
+================================================================
+	 */
+	@Override
+	public boolean rollbackOn(Throwable ex) {
+		return (ex instanceof RuntimeException || ex instanceof Error);
+	}
+
+================================================================
+[7] AbstractPlatformTransactionManager:427-437  REQUIRES_NEW：先 suspend，再 startTransaction
+    P2 时间线 suspend#1 夹在 begin#1 与 begin#2 之间，就是这两行
+================================================================
+		if (definition.getPropagationBehavior() == TransactionDefinition.PROPAGATION_REQUIRES_NEW) {
+			if (debugEnabled) {
+				logger.debug("Suspending current transaction, creating new transaction with name [" +
+						definition.getName() + "]");
+			}
+			SuspendedResourcesHolder suspendedResources = suspend(transaction);
+			try {
+				return startTransaction(definition, transaction, debugEnabled, suspendedResources);
+			}
+			catch (RuntimeException | Error beginEx) {
+				resumeAfterBeginException(transaction, suspendedResources, beginEx);
+
+================================================================
+[8] AbstractPlatformTransactionManager:467-470  REQUIRED：不新开，加入
+    P1 的 ask 两次、begin 只一次，差别就在这两行注释下面
+================================================================
+
+		// PROPAGATION_REQUIRED, PROPAGATION_SUPPORTS, PROPAGATION_MANDATORY:
+		// regular participation in existing transaction.
+		if (debugEnabled) {
+
+================================================================
+[9] AbstractPlatformTransactionManager:839-846  参与型回滚：没资格自己回滚，只能给共享事务打标记
+    P3 的内层就走到这里 —— 它只留下一个 rollback-only
+================================================================
+					// Participating in larger transaction
+					if (status.hasTransaction()) {
+						if (status.isLocalRollbackOnly() || isGlobalRollbackOnParticipationFailure()) {
+							if (status.isDebug()) {
+								logger.debug("Participating transaction failed - marking existing transaction as rollback-only");
+							}
+							doSetRollbackOnly(status);
+						}
+
+================================================================
+[10] AbstractPlatformTransactionManager:867-873  外层提交时才发现标记 -> UnexpectedRollbackException
+================================================================
+			triggerAfterCompletion(status, TransactionSynchronization.STATUS_ROLLED_BACK);
+
+			// Raise UnexpectedRollbackException if we had a global rollback-only marker
+			if (unexpectedRollback) {
+				throw new UnexpectedRollbackException(
+						"Transaction rolled back because it has been marked as rollback-only");
+			}
+
+================================================================
+[11] TransactionTemplate:137-156  模板为什么连受检异常都回滚：两个 catch，第二个是 Throwable
+================================================================
+			TransactionStatus status = this.transactionManager.getTransaction(this);
+			T result;
+			try {
+				result = action.doInTransaction(status);
+			}
+			catch (RuntimeException | Error ex) {
+				// Transactional code threw application exception -> rollback
+				rollbackOnException(status, ex);
+				throw ex;
+			}
+			catch (Throwable ex) {
+				// Transactional code threw unexpected exception -> rollback
+				rollbackOnException(status, ex);
+				throw new UndeclaredThrowableException(ex, "TransactionCallback threw undeclared checked exception");
+			}
+			this.transactionManager.commit(status);
+			return result;
+		}
+	}
+

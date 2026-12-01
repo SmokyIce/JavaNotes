@@ -12,6 +12,7 @@
 > W06 Day 2 补 Q13 / Q14（切点写错的两个方向 / 五种通知的能力边界）。
 > W06 Day 3 补 Q15 / Q16（不用 `@Aspect` 也能织 + 注解到底替谁干活 / `isRuntime()` 与切点不生效的三层原因）。
 > W06 Day 4 补 Q17 / Q18（`@Transactional` 失效按两层归类 / 封板为什么写成断言）。
+> W07 Day 1 补 Q19 / Q20 / Q21（受检异常为什么主动提交 / 传播的本质是换连接 / `final` 方法跑在空壳上）。
 > 「项目案例」是按常见场景写的**讲稿模板**，细节和数字换成自己项目里的真实版本再背。
 
 ## 题目
@@ -961,3 +962,144 @@ AOP 这周最值钱的结论全是**具体数字**：`within(Shop)` 命中 6、�
 > 讲稿模板：给核心链路写过一组「启动自检」——不是单测，是应用启动后跑一遍关键假设
 > （缓存是否预热、下游超时是否配了、线程池是否被 `Executors` 默认值兜住）。
 > 落点：**把「口头结论」变成「跑一次就知道」的东西**，成本一次性，收益是每次上线。
+
+---
+
+### 19. 加了 `@Transactional`、也抛了异常，为什么数据还在？——「第二层」的实证
+
+**我的回答（自己的话）：**
+
+因为「抛了异常」和「回滚」之间还隔着一个判断，而那个判断的默认答案是**否**。
+
+`TransactionAspectSupport` 里只有一句判断（`:670`）：
+
+```java
+if (txInfo.transactionAttribute != null && txInfo.transactionAttribute.rollbackOn(ex)) { rollback }
+else { commit }   // :684-689，注释原文：We don't roll back on this exception.
+```
+
+而 `rollbackOn` 的默认实现只有一行（`DefaultTransactionAttribute:186`）：
+
+```java
+return (ex instanceof RuntimeException || ex instanceof Error);
+```
+
+所以这是**主动提交**，不是忽略。实测（`w07/day1/TxShapeRecheck` S4：抛 `IOException`）：
+
+```text
+进入时 isActualTransactionActive = true      ← 事务真的开了，别怀疑代理
+ask=1 begin=1 commit=1 rollback=0            ← commit=1
+行数 2 -> 3                                  ← 脏数据留下了
+```
+
+同一个类里 S5 加上 `@Transactional(rollbackFor = Exception.class)`，就变成 `commit=0 rollback=1`、行数 2→2。
+**同一个异常类型，只差一个属性。**
+
+顺带一个反差：`TransactionTemplate` 对同一个 `IOException` 是**会滚**的 —— 因为模板的 catch 是
+`catch (RuntimeException | Error)` + `catch (Throwable)` 两段（`:142 / :147`），
+后者连受检异常也接住、先滚再包成 `UndeclaredThrowableException`。
+**同一份业务代码，套模板和套注解，行为相反。**
+
+**面试官可能追问：**
+
+- 「那我把异常都改成 `RuntimeException` 不就完了？」——可以，但要用 `rollbackFor` 的场合通常是
+  调用第三方 SDK（`IOException` / `SQLException` 是受检的），改不动别人的签名。
+- 「`rollbackFor` 和 `noRollbackFor` 同时写以谁为准？」——`RuleBasedTransactionAttribute` 按顺序匹配规则，
+  最后一个匹配的赢；最稳妥的写法是只写 `rollbackFor`，别自相矛盾。
+- 「受检异常不回滚，那 Spring 为什么要这么设计？」——EJB 时代的历史约定：受检异常代表「可恢复的业务结果」，
+  不该自动撤销；运行时异常代表「程序错了」，必须撤销。今天的项目里这条约定基本失效，所以大家一律显式写。
+
+**项目里的实际案例：**
+
+> 讲稿模板：对账任务里调银行 SDK 抛 `IOException`，`@Transactional` 写得很标准，就是没写 `rollbackFor`。
+> 结果「本地流水已写、对账状态没更新」，第二天靠人工补。落点：**受检异常 + 默认注解 = 数据半截**，
+> 修法不是加 try-catch，是加 `rollbackFor`。
+
+---
+
+### 20. `REQUIRED` 和 `REQUIRES_NEW` 的本质区别是什么？各自的代价？
+
+**我的回答（自己的话）：**
+
+一句话：**换不换连接**。
+
+`REQUIRED` 嵌套时内层**加入**外层（`AbstractPlatformTransactionManager:467-470` 的注释原文
+`regular participation in existing transaction`），所以 `ask` 两次、`begin` 一次；
+`REQUIRES_NEW` 先 `suspend` 再 `startTransaction`（`:427-437`），`begin` 两次、`suspend` 一次、`resume` 一次。
+
+三个可观察的差别（`w07/day1/Propagation`，外层一律在最后失败）：
+
+| | `REQUIRED` | `REQUIRES_NEW` |
+| :--- | :--- | :--- |
+| 计数 | `begin=1 suspend=0` | `begin=2 suspend=1 resume=1` |
+| 内层看到的行数 | 3（看得见外层的未提交行） | 2（**看不见**） |
+| 外层回滚后库里剩什么 | `[1, 2]` 内层白干 | `[1, 2, **22**]` 内层保留 |
+
+时间线上的顺序也很清楚：`begin#1 → suspend#1 → begin#2 → commit#1 → resume#1 → rollback#1`。
+**挂起夹在两个 begin 之间**，这就是「先把你摘下来、再开新的」的全部含义。
+
+代价：`REQUIRES_NEW` 要多占**一条连接**。高并发下「内层都开新事务」很容易把连接池吃干，
+而且它和外层不是原子关系 —— 外层失败时内层已经提交，**补偿只能靠业务**。
+
+还有一个坑：内层 `REQUIRED` 抛异常、外层 `catch` 住了，也救不回来。
+内层是参与型，没资格自己回滚，只能 `doSetRollbackOnly` 打标记（`:839-845`）；
+外层提交时才发现标记还在，抛 `UnexpectedRollbackException`（`:867-873`）。
+实测库里 `[1, 2]` —— **包括 catch 之后插的那行也没了**。
+
+**面试官可能追问：**
+
+- 「那想让外层真的能吞掉内层的失败怎么办？」——内层改 `REQUIRES_NEW`，这是唯一能「局部失败、整体继续」的写法。
+- 「日志『回滚成功』但数据没回滚，可能是什么？」——外层是参与型，它只打了标记；
+  真正回滚发生在外层，或者压根没发生（外层不是 `REQUIRED` 而是 `NOT_SUPPORTED`，那就谁都不管）。
+- 「`NESTED` 呢？」——savepoint，一个事务里回滚一部分；只能用于 `DataSourceTransactionManager`（`nestedTransactionAllowed`），
+  且内层回滚后外层还能继续。和 `REQUIRES_NEW` 的区别是「同一个事务」 vs 「两个事务」。
+
+**项目里的实际案例：**
+
+> 讲稿模板：下单要「扣库存 + 记流水 + 发 MQ」。发 MQ 用的是 `REQUIRES_NEW`，
+> 结果扣库存失败时 MQ 已经发出去了，下游按消息建了单。落点：**别用 `REQUIRES_NEW` 绕过原子性**，
+> 要可靠消息就上本地消息表 / 事务消息，而不是「先发出去再说」。
+
+---
+
+### 21. `final` 方法上写 `@Transactional` 会怎样？为什么可能不只是「失效」？
+
+**我的回答（自己的话）：**
+
+两层答案。
+
+**第一层（已知）：不生效，而且不报错。** CGLIB 造的是子类，覆写不了 `final`，拦截器根本没机会进。
+实测 `ask=0 begin=0`，脏数据留下 —— 和自调用、接口外方法长得一模一样。
+
+**第二层（少见）：它跑在代理的「空壳」上，读注入字段会直接崩。**
+CGLIB 代理是 `Objenesis` 造出来的子类实例：**构造器没执行，字段也没从真身拷贝**。
+`final` 方法不走拦截器，它的字节码**直接在代理壳上执行**，所以 `this.ds`、`this.seq` 全是 `null`。
+
+实测两次崩（`w07/day1/TxShapeRecheck` S3 的前两版）：
+
+```text
+NullPointerException: Cannot invoke "AtomicInteger.incrementAndGet()" because "this.seq" is null
+IllegalArgumentException: No DataSource specified          ← 换成 this.ds 之后
+```
+
+所以「`final` + `@Transactional`」在真实项目里的后果可以比「事务没开」严重得多：
+**调用方看到的是一个莫名其妙的 NPE，而日志里一句事务相关的提示都没有。**
+
+反过来也有用：这条同时解释了 W06 量到的「Spring CGLIB Bean 构造器只跑 1 次」——
+那次是证据的另一面（构造器不跑），这次是它的后果（字段是默认值）。
+
+**面试官可能追问：**
+
+- 「那 `private` 方法呢？」——和 `final` 类似但更简单：CGLIB 看不见它，JDK 代理更没有；
+  而且 Spring 5 的 `AbstractFallbackTransactionAttributeSource` 会忽略非 `public` 方法，
+  所以连「失效」都谈不上，是「压根没被考虑」。
+- 「怎么确认一个 Bean 是 JDK 代理还是 CGLIB？」——`AopUtils.isJdkDynamicProxy` / `isCglibProxy`，
+  或者看类名 `$ProxyN` vs `$$EnhancerBySpringCGLIB$$`；`Advised.getTargetSource().getTarget()` 拿真身。
+- 「`@Transactional` 能标在接口上吗？」——能，但只有 JDK 代理会读；`proxyTargetClass=true` 时
+  读的是实现类，接口上的注解可能被忽略。**所以别写在接口上。**
+
+**项目里的实际案例：**
+
+> 讲稿模板：一个 `final` 的校验方法上写了 `@Transactional(rollbackFor = Exception.class)`，
+> 上线后偶发 NPE，栈里指向「取 `DataSource`」那一行，而那个字段明明构造器注入了。
+> 落点：**被代理的 Bean 不要写 `final` 方法**；方法要 `final` 就把依赖改成方法参数，别读实例字段。
