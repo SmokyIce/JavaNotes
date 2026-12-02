@@ -377,3 +377,26 @@
   （否则 echo 的 UTF-8 与 java 的 GBK 混在一个文件里）；`rm -rf out && javac` 那条命令自己也要 export PATH
   （11-30 踩过、今天原样复发，class major 67 → 必须验 61）；日志写死 `id=22` 实际 201；
   「旁观者读」必须新开连接，用 `DataSourceUtils.getConnection()` 会拿到事务里那条、实验永远通过。
+
+## 2026-12-02（第二十三次执行 · W07 Day 2 事务隔离）
+- 开工回归：清空 `out/` 全量重编 w07（10 文件 / 15 class，major 61）+ 跑 day1 三入口，全 exit=0、行数 49/76/50
+  与 12-01 一致，**无中断代码**；`01-notes` 未勾项只剩「事务隔离」（= 今天的任务），`02-code` 无空目录 → 无遗留需补。
+- 推进 W07 Day 2：新建 `day2/{IsolationLevels, IsolationWiring}` + `day2/support/Iso`，工程 13 文件 / 23 class。
+  产出 `day2-result.txt`（111 行，2 入口全 exit=0）+ `day2-spring-source.txt`（8 段，行号取自 spring-tx/spring-jdbc sources jar）。
+  收工回归：五个入口全 exit=0（49/76/50/61/41）。
+- 五条结论：① H2 2.2.224 不把 RU 降级，脏读真能造（读到未提交 999，回滚后自己变回 1000）；
+  ② RC 下不可重复读 1000→555、幻读 2→3 行，RR 起全挡（快照，不是 MySQL 间隙锁）；
+  ③ 丢失更新 RC 覆盖成功（1100），RR/SER 抛 `40001`（文案 Deadlock，实为写冲突）留 555 → 成本是「写要能重试」；
+  ④ **写偏斜四级全没挡**（各改一行，最终总额 -100）；
+  ⑤ `isolation`：模板 RR 连接 2→4→2、注解 SER 连接 8，**内层静默无效**（`:493` false 不进 doBegin），
+  开 `validateExistingTransaction` 才抛，消息含 `(unknown)`（线程变量为 null）；默认级别 = 不下指令、不设也不还原。
+- 同步：笔记 W07 Day 2 整节（7 小节）+ 勾「事务隔离」+ 踩坑 +7 → 13 条 + 面试 +8 → 18 条 + 参考要点 Q6/Q7 + 打卡；
+  README（目录树 + §四 + 坑 6~10 + 待办重排）；`today.md`（12-02 + 下一时间盒）；`MILESTONES.md`（进展行 + Day 2 段 + 下一时间盒）；
+  `Spring.md` 21 → **23 题**；`MEMORY.md` 更新状态与两处教训。
+- 下次起点：**W07 Day 3 = 嵌套事务 `NESTED`（savepoint）** + `MANDATORY`/`NEVER` 报错原文；
+  ⚠️ `nestedTransactionAllowed` 默认 false，开工先把 `NestedTransactionNotSupportedException` 原文收下来。
+- 本次坑（已进 MEMORY）：`DriverManagerDataSource` 事务后连接已关（90007），看「还原」必须 `SingleConnectionDataSource(raw, true)`；
+  `AnnotationConfigApplicationContext(classes)` 之后不能再 `refresh()`；快照别留 CGLIB 哈希类名（改 `AopUtils.isCglibProxy`）；
+  写偏斜初始值要贴边界（各 100）；表格按显示宽度补空格。
+- 事故记录：编辑 `MILESTONES.md` 时替换串把 12-01 那行接进了 12-02 行，随后又误把新行放到文件末尾，
+  用两次小脚本按标记切开、插回正确位置才修好 —— **长表格行做替换，old_string 必须带整行边界，别只盯开头几个字**。

@@ -1,102 +1,109 @@
 ---
 title: 今天做什么
-date: 2026-12-01
-weekday: 周二
+date: 2026-12-02
+weekday: 周三
 milestone: M2 · Spring 内核
-task: W07 Day 1 — 事务（@Transactional 怎么开）
+task: W07 Day 2 — 事务隔离（两个事务互相能看见多少）
 status: 已完成
 ---
 
-# 今天 · 2026-12-01（周二）· 已完成
+# 今天 · 2026-12-02（周三）· 已完成
 
-> W06 把「拦截器进没进」证完了，今天换真的 `TransactionInterceptor`，问下一个问题：
-> **进去了之后，滚不滚。**
-> 答案不是一个开关，是两条：`rollbackOn(ex)` 认不认这个异常；内层有没有资格自己回滚。
+> 昨天把「滚不滚」证完了，今天问另一半：**两个事务同时跑，彼此看得见对方多少东西。**
+> 答案不是「级别越高越安全」，而是「你愿意为一致性付多少重试成本」。
 
 ## 一、先查的遗留
 
 | 检查项 | 结果 |
 | :--- | :--- |
-| 清空 `out/` 全量重编 w06（30 文件 / 108 class）+ 跑 11 个入口 | ✅ 全 exit=0，行数 58/72/47/62/24/63/59/52/68/35/52 与 11-30 逐个一致，无回归 |
-| `day4/BoardCheck` | ✅ 99 行、43/43、exit=0（封板自检仍绿） |
-| `01-notes` 里的未勾项 | W07 六格全空（= 今天的任务）；W08 起未解锁 |
-| `02-code` 空目录 | `w07-spring-transaction/` 只有 `.gitkeep` → 今天从零建工程（已删 .gitkeep） |
-| 上一个时间盒留的四个待办 | ① 补 `spring-tx`/`spring-jdbc` + 内存库 ✅；② 最小可跑 ✅；③ 三形态复核 ✅；④ 传播 ✅ |
-| 与上一个时间盒的关系 | 11-30 → 12-01 隔一天，直接续做，不涉及补课 |
+| 清空 `out/` 全量重编 w07（10 文件 / 15 class）+ 跑 day1 三个入口 | ✅ 全 exit=0，行数 49/76/50，与 12-01 的快照一致，无回归 |
+| `01-notes` 里的未勾项 | 只剩 W07「事务隔离」一格（= 今天的任务）；其余是未解锁里程碑 |
+| `02-code` 空目录 | `w07/` 下没有空目录；`w08-` 起只有 `.gitkeep`（未解锁，按口径不动） |
+| 上一个时间盒留的待办 | Day 1 的五个待办已在昨天结清；今天新增两个（见下） |
+| 与上一个时间盒的关系 | 12-01 → 12-02 隔一天，直接续做，不涉及补课 |
 
-**结论：无遗留需补**（w06 无中断代码），四项待办全部兑现。
+**结论：无遗留需补**（没有半截代码），今天的任务是唯一未勾的那一格。
 
-## 二、今天做的五件事
+## 二、今天做的六件事
 
 | # | 做什么 | 产出 |
 | -: | :--- | :--- |
-| 1 | 补依赖：`spring-tx` / `spring-jdbc` / H2，先确认拿得到 `DataSource` 跑得通 `insert` | `lib/` 从 8 个变 11 个 |
-| 2 | 事务最小闭环：裸 JDBC 三段 + `TransactionTemplate` 三段 | `day1/TxBasics.java` |
-| 3 | 8 个形态复核（真拦截器）：三种失效 / 两种异常 / CGLIB 空壳 / 两组对照 | `day1/TxShapeRecheck.java` |
-| 4 | 传播：`REQUIRED` vs `REQUIRES_NEW` + 挂起与提交顺序 | `day1/Propagation.java` |
-| 5 | 脚手架：H2 + 旁观者读法 + 事务管理器电表 + 毫秒时间线 | `day1/support/{Db,CountingTxManager,Trace}` |
+| 1 | 脏读：`READ_UNCOMMITTED` 与 `READ_COMMITTED` 各造一次 | `day2/IsolationLevels` A |
+| 2 | 不可重复读：同一事务读两次，中间让另一条连接改一行 | 同上 B |
+| 3 | 幻读：同一范围读两次，中间让另一条连接插一行 | 同上 C |
+| 4 | 丢失更新 + 写偏斜：高一级别换来的到底是什么 | 同上 D / E |
+| 5 | 四级别 × 五现象矩阵（20 格全由探针跑出来） | 同上 F |
+| 6 | `isolation` 写在注解 / 模板 / 连接上的区别 | `day2/IsolationWiring` A~E |
+| 7 | 脚手架：按级别开连接、中文对齐、每段前重置 | `day2/support/Iso` |
 
-快照：`day1-result.txt`（185 行，3 个入口全 exit=0，**8/8 形态符合预期**）
-源码：`day1-spring-source.txt`（11 段，行号与输出逐一对撞）
+快照：`day2-result.txt`（111 行，2 个入口全 exit=0）
+源码：`day2-spring-source.txt`（8 段，行号取自 sources jar 原文）
 
-## 三、今天挖到的四个点
+## 三、今天挖到的五个点
 
-1. **「不滚」是主动提交，不是忽略。**
-   `TransactionAspectSupport:684-689` 的 `else` 分支直接 `commit()`，注释原文
-   「We don't roll back on this exception.」。所以受检异常下 `begin=1` 且 `commit=1`，
-   `isActualTransactionActive()` 还是 `true` —— 一切看起来都正常，数据却留在库里。
+1. **H2 不会把 `READ_UNCOMMITTED` 降级。**
+   设成 1 读回来还是 1，所以脏读真造得出来：c2 读到 c1 未提交的 999，c1 回滚后自己变回 1000。
+   很多库会把它降级成 RC，那种情况下「造不出脏读」不是代码错，是库不支持 —— **先验一句再写实验**。
 
-2. **同一个 `IOException`，`TransactionTemplate` 滚、`@Transactional` 不滚。**
-   模板有两个 catch（`:142` RuntimeException|Error、`:147` Throwable），后者连受检异常都接；
-   注解只有 `rollbackOn` 一行白名单。**默认值和显式配置，方向相反。**
+2. **H2 的 `REPEATABLE_READ` 连幻读一起挡。**
+   RC 下 `1000 → 555`、`2 行 → 3 行`；RR 下 `1000 → 1000`、`2 行 → 2 行`。
+   教科书里「RR 挡不住幻读」讲的是 MySQL 用行锁那一套；H2 走快照，整份数据被钉住。
+   **同一个级别名字，实现机制可以完全不同。**
 
-3. **传播的本质是「换不换连接」。**
-   `REQUIRED`：`begin=1`、两层同一个 `conn`、内层看得到外层未提交行（3 行）。
-   `REQUIRES_NEW`：`begin=2 suspend=1 resume=1`、`conn` 不同、内层只看到 2 行，
-   外层回滚后库里剩 `[1, 2, 22]`。
+3. **级别调高的代价不在读，在写。**
+   RC 下 c1 用旧值 1100 覆盖了 c2 刚提交的 555（丢失更新）；RR / SER 下同样的写抛 `40001`，
+   事务当场被回滚，库里留 555。**所以真正的成本是「这条写必须能重试」**，
+   业务代码没重试，调高级别只是把「偶发数据错」换成「偶发 500」。
 
-4. **`final` 方法在 CGLIB 代理下跑在「空壳」上。**
-   代理是 Objenesis 造的，构造器没跑、字段没拷。所以 `final` 方法里读 `this.ds` 是 `null`
-   —— 不只是「没有事务」，是**当场 `IllegalArgumentException: No DataSource specified`**。
-   这一条是崩了两次才发现的（第一版崩在 `this.seq`）。
+4. **`SERIALIZABLE` 也挡不住写偏斜。**
+   两行各 100，两个事务各自读到总额 200、各扣 150，最终总额 `-100`，四个级别全过。
+   它们写的是不同的行，写写冲突检测不到。要挡只能 `SELECT ... FOR UPDATE` 或应用层加锁。
+
+5. **`isolation` 的生效链是「注解 → TransactionDefinition → doBegin → 连接」，只有一步会断。**
+   模板写 RR：事务内连接 4、事务后还原 2；注解写 SER：连接 8、线程变量 8。
+   但**内层再写就是摆设**：参与型事务不进 `doBegin`（`AbstractPlatformTransactionManager:493` 的 `false`），
+   级别由最外层决定；打开 `validateExistingTransaction` 才会抛异常，错误信息里还带个 `(unknown)`
+   —— 那是线程变量为 `null` 时的分支（`:532-534`）。
 
 ## 四、今天踩的坑（六个）
 
-- **`getTransaction` / `commit` / `rollback` 都是 final**，装电表只能覆写 protected 的 `do*` 方法。
-- **快照中文乱码**：`-Dfile.encoding=UTF-8` 管不到 `System.out` 重定向，要加 `-Dsun.stdout.encoding=UTF-8`。
-- **class file version 67.0**：全量重编那步没 `export PATH`，落到默认 JDK 23；`run.sh` 里的
-  `export` 只对它自己那个进程有效。（11-30 刚踩过，今天原样复发一次 —— 已改成「编译和运行分开也要各自固定」）
-- **日志 id 与真实 id 对不上**：`InnerService` 用自增却把日志写死成 `id=22`，实际 `201`。
-- **`Db.count()` 必须新开连接**，否则读到的是自己事务里那条，「别人看不见」永远通过。
-- **矩阵中文对不齐**：`%-34s` 按字符数补空格，中文占两格，要按显示宽度自己补。
+- **在 `DriverManagerDataSource` 上看不到「还原」**：事务一结束连接已关，读级别抛 `The object is already closed`（90007）。
+  要看同一条连接被改了又改回来，必须 `SingleConnectionDataSource(raw, true)`。
+- **`AnnotationConfigApplicationContext(TxCfg.class, ...)` 之后又 `refresh()`** → 只能刷一次，直接 `IllegalStateException`。
+  改成无参构造 + `register` + `refresh`。
+- **快照里出现 `$$EnhancerBySpringCGLIB$$dc7de0f0`**：每次运行都变，不能当证据 → 改打印 `AopUtils.isCglibProxy` 的布尔值。
+- **矩阵歪了**：`%-14s` 按字符数补空格，中文占两格。这次直接把 `pad()` 写进 `Iso`，按显示宽度补。
+- **写偏斜第一版「没坏」**：用了两行各 1000，各扣 150 之后总额 1700，离 0 太远，四个级别全打「被挡住」。
+  改成各 100（刚好越界）才复现 —— **造异常场景，初始值必须贴着边界**。
+- **`40001` 的文案是 `Deadlock detected`，但不是死锁**：H2 把并发写冲突归进这一族错误码，以错误码为准。
 
 ## 五、环境备忘
 
-- 跑今天：`./run.sh TxBasics` / `./run.sh TxShapeRecheck` / `./run.sh Propagation`
-- `lib/` 11 个 jar：W06 的 8 个 + `spring-tx` / `spring-jdbc` / `h2-2.2.224`
-- **H2 用 `jdbc:h2:mem:txdb;DB_CLOSE_DELAY=-1`**，`DriverManagerDataSource` 每次 `getConnection()` 新开一条 ——
-  这是「旁观者视角」能成立的前提
-- 加文件后先刷新 `sources.txt`（今天是 10 个文件 / 15 个 class，major 61）
+- 跑今天：`./run.sh IsolationLevels` / `./run.sh IsolationWiring`（短名已能解析 day1..day5）
+- `lib/` 仍是 11 个 jar，今天没加依赖；另外下了两个 sources jar 到临时目录，只用来对行号
+  （`spring-tx-5.3.39-sources.jar` 348,633 B / `spring-jdbc-5.3.39-sources.jar` 431,850 B）
+- 工程现在 13 个 java / 23 个 class，major 61
+- 快照生成要带 `-Dsun.stdout.encoding=UTF-8`，否则中文写成 GBK 混进 UTF-8 文件
 
 ---
 
 # 下一个时间盒（60 分钟）
 
-**W07 Day 2：事务隔离 —— 四级别 × 三种异常读**
+**W07 Day 3：嵌套事务 —— savepoint 到底省了什么**
 
-> Day 1 把「滚不滚」证完了。明天问的是另一半：**两个事务同时跑的时候，彼此看得见多少。**
-> 这是 `事务隔离` 那一格唯一没勾的知识点，也是唯一必须在库里造出来的东西 —— 光看定义记不住。
+> Day 1 只比了 `REQUIRED` 和 `REQUIRES_NEW`。第三个常用值是 `NESTED`：
+> 它既不像 `REQUIRED` 那样「一起死」，也不像 `REQUIRES_NEW` 那样「换连接」，
+> 它是在**同一条连接上打一个保存点**。今天把这个「第三种形态」量出来。
 
 | 时间 | 做什么 | 产出 |
 | -: | :--- | :--- |
-| 10 分钟 | 复述 Day 1：`begin` 次数判传播 / `rollbackOn` 判滚不滚 / 空壳 final | 口头过 |
-| 15 分钟 | 两条连接造脏读：`READ_UNCOMMITTED` 读未提交 vs `READ_COMMITTED` 读不到 | `day2/IsolationLevels` |
-| 15 分钟 | 不可重复读 + 幻读：同一条 SQL 在事务内读两次，中间让另一个事务改 / 插 | 同上，两组对照 |
-| 10 分钟 | 四个级别各跑一遍，出矩阵：脏读 / 不可重复读 / 幻读 各挡不挡 | `day2-result.txt` |
+| 10 分钟 | 复述 Day 2：级别管「看得见多少」/ 高一级别换代价 / 内层写级别是摆设 | 口头过 |
+| 15 分钟 | `NESTED` 初体验：`begin` 几次、`conn` 是不是同一条、savepoint 建了几个 | `day3/NestedTx` |
+| 15 分钟 | 三组对照：内层滚外层继续 / 外层滚内层白干 / 内层 `REQUIRES_NEW` 同场景 | 同上 |
+| 10 分钟 | `MANDATORY` / `NEVER` / `NOT_SUPPORTED` 的报错原文各一条 | 同上 |
 | 5 分钟 | 快照 + 笔记 + `today.md` 覆盖 | 三份文件 |
 
-> ⚠️ H2 的默认隔离级别是 `READ_COMMITTED`，且 `SERIALIZABLE` 的实现和 MySQL 不同 ——
-> 结论要写「H2 上实测」，别直接等同于 MySQL。真想对 MySQL 的 `REPEATABLE_READ` 下结论，
-> 得等 W11 或者本地起一个 MySQL 容器。
-> 另外：造脏读需要 `SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL ...` 这种**连接级**设置，
-> 不是 `@Transactional` 的属性 —— 顺便验一下 `@Transactional(isolation = ...)` 到底能不能落到连接上。
+> ⚠️ 开工先验一件事：`DataSourceTransactionManager` 的 `nestedTransactionAllowed` 默认是 **false**，
+> 直接写 `NESTED` 大概率得到 `NestedTransactionNotSupportedException`。
+> 这个「默认不让用」本身就是一条值得记的结论 —— 先跑出报错原文，再决定要不要打开。
+> 另外 `NESTED` 只对 `DataSourceTransactionManager` 这类支持保存点的管理器有效，JTA 那边是另一种实现。

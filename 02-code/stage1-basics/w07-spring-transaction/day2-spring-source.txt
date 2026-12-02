@@ -1,0 +1,145 @@
+# W07 Day 2 · 源码对照（2026-12-02）
+# jar：spring-tx-5.3.39-sources.jar（348,633 B）+ spring-jdbc-5.3.39-sources.jar（431,850 B）
+#      两个都从 repo1.maven.org 下，http=200；行号就是 sources jar 里的原文行号，可直接用 IDE 跳。
+# 读法：每一段先给「输出里看到的现象」，再给「源码里对应的那几行」，最后一句说明为什么。
+
+=============== 1. 隔离级别就是四个数字（TransactionDefinition:140/151/160/171/184）===============
+# 输出里的 1 / 2 / 4 / 8 不是随便定的：这四个常量直接照抄 java.sql.Connection 的常量值，
+# 所以 DataSourceUtils 里能不加转换地把 definition 的值塞进 connection。
+ 140  	int ISOLATION_DEFAULT = -1;
+ 151  	int ISOLATION_READ_UNCOMMITTED = 1;  // same as java.sql.Connection.TRANSACTION_READ_UNCOMMITTED;
+ 160  	int ISOLATION_READ_COMMITTED = 2;  // same as java.sql.Connection.TRANSACTION_READ_COMMITTED;
+ 171  	int ISOLATION_REPEATABLE_READ = 4;  // same as java.sql.Connection.TRANSACTION_REPEATABLE_READ;
+ 184  	int ISOLATION_SERIALIZABLE = 8;  // same as java.sql.Connection.TRANSACTION_SERIALIZABLE;
+
+=============== 2. 级别被设到连接上（DataSourceUtils:206-220）===============
+# 对应的输出：IsolationWiring A 段「事务内 连接上的级别 = 4」。
+# 关键在那个 if（:208）：只有显式写了级别才进；默认级别连进来都不进 —— 这就是 E 段「不设也不还原」的原因。
+ 206  		// Apply specific isolation level, if any.
+ 207  		Integer previousIsolationLevel = null;
+ 208  		if (definition != null && definition.getIsolationLevel() != TransactionDefinition.ISOLATION_DEFAULT) {
+ 209  			if (debugEnabled) {
+ 210  				logger.debug("Changing isolation level of JDBC Connection [" + con + "] to " +
+ 211  						definition.getIsolationLevel());
+ 212  			}
+ 213  			int currentIsolation = con.getTransactionIsolation();
+ 214  			if (currentIsolation != definition.getIsolationLevel()) {
+ 215  				previousIsolationLevel = currentIsolation;
+ 216  				con.setTransactionIsolation(definition.getIsolationLevel());
+ 217  			}
+ 218  		}
+ 219  
+ 220  		return previousIsolationLevel;
+
+=============== 3. 事务结束后还原（DataSourceUtils:239-247）===============
+# 对应输出：A 段「事务后 raw 的级别 = 2」。
+# 它还原的是「事务开始前那条连接上的值」，不是「数据库默认值」—— 这个区别在连接池里很重要。
+ 239  		try {
+ 240  			// Reset transaction isolation to previous value, if changed for the transaction.
+ 241  			if (previousIsolationLevel != null) {
+ 242  				if (debugEnabled) {
+ 243  					logger.debug("Resetting isolation level of JDBC Connection [" +
+ 244  							con + "] to " + previousIsolationLevel);
+ 245  				}
+ 246  				con.setTransactionIsolation(previousIsolationLevel);
+ 247  			}
+
+=============== 4. 谁调的第 2 段：DataSourceTransactionManager.doBegin（:262 / :279）===============
+# 对应输出：注解与模板两种写法都落在同一个 doBegin 上，所以行为完全一致。
+# :279 是调用点（语句），:262 是方法声明。
+ 262  	protected void doBegin(Object transaction, TransactionDefinition definition) {
+ 263  		DataSourceTransactionObject txObject = (DataSourceTransactionObject) transaction;
+ 264  		Connection con = null;
+ 265  
+ 266  		try {
+ 267  			if (!txObject.hasConnectionHolder() ||
+ 268  					txObject.getConnectionHolder().isSynchronizedWithTransaction()) {
+ 269  				Connection newCon = obtainDataSource().getConnection();
+ 270  				if (logger.isDebugEnabled()) {
+ 271  					logger.debug("Acquired Connection [" + newCon + "] for JDBC transaction");
+ 272  				}
+ 273  				txObject.setConnectionHolder(new ConnectionHolder(newCon), true);
+ 274  			}
+ 275  
+ 276  			txObject.getConnectionHolder().setSynchronizedWithTransaction(true);
+ 277  			con = txObject.getConnectionHolder().getConnection();
+ 278  
+ 279  			Integer previousIsolationLevel = DataSourceUtils.prepareConnectionForTransaction(con, definition);
+ 280  			txObject.setPreviousIsolationLevel(previousIsolationLevel);
+ 281  			txObject.setReadOnly(definition.isReadOnly());
+
+=============== 5. 谁调的第 3 段：cleanupAfterCompletion（:375-390）===============
+# 对应输出：A / B 段「事务后 raw 的级别 = 2」都靠这一句（:383-384 两个物理行）。
+ 375  			TransactionSynchronizationManager.unbindResource(obtainDataSource());
+ 376  		}
+ 377  
+ 378  		// Reset connection.
+ 379  		Connection con = txObject.getConnectionHolder().getConnection();
+ 380  		try {
+ 381  			if (txObject.isMustRestoreAutoCommit()) {
+ 382  				con.setAutoCommit(true);
+ 383  			}
+ 384  			DataSourceUtils.resetConnectionAfterTransaction(
+ 385  					con, txObject.getPreviousIsolationLevel(), txObject.isReadOnly());
+ 386  		}
+ 387  		catch (Throwable ex) {
+ 388  			logger.debug("Could not reset JDBC Connection after transaction", ex);
+ 389  		}
+ 390  
+
+=============== 6. 参与型事务只校验、不开事务（AbstractPlatformTransactionManager:468-494）===============
+# 对应输出：C 段「内层要 SER、连接还是 2」；D 段那句 IllegalTransactionStateException 就从 :478 抛出。
+# :473 的 if 是开关 validateExistingTransaction，默认 false —— 所以默认路径是「静默忽略」，
+# :476 判断时线程变量为 null（外层用的默认级别），于是 :480-482 拼出输出里那个 (unknown)。
+# :493 的第三个参数 false = 不是新事务（参与型），所以它不会走到 doBegin。
+ 468  		// PROPAGATION_REQUIRED, PROPAGATION_SUPPORTS, PROPAGATION_MANDATORY:
+ 469  		// regular participation in existing transaction.
+ 470  		if (debugEnabled) {
+ 471  			logger.debug("Participating in existing transaction");
+ 472  		}
+ 473  		if (isValidateExistingTransaction()) {
+ 474  			if (definition.getIsolationLevel() != TransactionDefinition.ISOLATION_DEFAULT) {
+ 475  				Integer currentIsolationLevel = TransactionSynchronizationManager.getCurrentTransactionIsolationLevel();
+ 476  				if (currentIsolationLevel == null || currentIsolationLevel != definition.getIsolationLevel()) {
+ 477  					Constants isoConstants = DefaultTransactionDefinition.constants;
+ 478  					throw new IllegalTransactionStateException("Participating transaction with definition [" +
+ 479  							definition + "] specifies isolation level which is incompatible with existing transaction: " +
+ 480  							(currentIsolationLevel != null ?
+ 481  									isoConstants.toCode(currentIsolationLevel, DefaultTransactionDefinition.PREFIX_ISOLATION) :
+ 482  									"(unknown)"));
+ 483  				}
+ 484  			}
+ 485  			if (!definition.isReadOnly()) {
+ 486  				if (TransactionSynchronizationManager.isCurrentTransactionReadOnly()) {
+ 487  					throw new IllegalTransactionStateException("Participating transaction with definition [" +
+ 488  							definition + "] is not marked as read-only but existing transaction is");
+ 489  				}
+ 490  			}
+ 491  		}
+ 492  		boolean newSynchronization = (getTransactionSynchronization() != SYNCHRONIZATION_NEVER);
+ 493  		return prepareTransactionStatus(definition, transaction, false, newSynchronization, debugEnabled, null);
+ 494  	}
+
+=============== 7. 线程变量在这一刻才被写（AbstractPlatformTransactionManager:529-539）===============
+# 对应输出：A 段「线程变量里的级别 = 4」；C / E 段是 null。
+# :530 的 status.isNewSynchronization() 是分水岭：参与型事务这里是 false，整段跳过。
+ 529  	protected void prepareSynchronization(DefaultTransactionStatus status, TransactionDefinition definition) {
+ 530  		if (status.isNewSynchronization()) {
+ 531  			TransactionSynchronizationManager.setActualTransactionActive(status.hasTransaction());
+ 532  			TransactionSynchronizationManager.setCurrentTransactionIsolationLevel(
+ 533  					definition.getIsolationLevel() != TransactionDefinition.ISOLATION_DEFAULT ?
+ 534  							definition.getIsolationLevel() : null);
+ 535  			TransactionSynchronizationManager.setCurrentTransactionReadOnly(definition.isReadOnly());
+ 536  			TransactionSynchronizationManager.setCurrentTransactionName(definition.getName());
+ 537  			TransactionSynchronizationManager.initSynchronization();
+ 538  		}
+ 539  	}
+
+=============== 8. 没有真事务时写级别只会得到一条 warn（AbstractPlatformTransactionManager:380-385）===============
+# 这就是「属性写了、级别没生效、也不报错」的第三种形态：压根没开事务（比如 SUPPORTS 且外部无事务）。
+ 380  		else {
+ 381  			// Create "empty" transaction: no actual transaction, but potentially synchronization.
+ 382  			if (def.getIsolationLevel() != TransactionDefinition.ISOLATION_DEFAULT && logger.isWarnEnabled()) {
+ 383  				logger.warn("Custom isolation level specified but no actual transaction initiated; " +
+ 384  						"isolation level will effectively be ignored: " + def);
+ 385  			}

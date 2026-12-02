@@ -8,13 +8,13 @@
 
 **三条规则**：① 60 分钟产出「知识点 / 代码 / 笔记」任意两样即算数，只有「没打开 IDE」才算失败；② **取消补课** —— 断档后从当天该做的那一小步接着走；③ 只细化当前与下一个里程碑。
 
-## 当前状态（2026-12-01）
+## 当前状态（2026-12-02）
 
-M0 封板 10-27 → M1 封板 11-20 → M2 Spring 内核进行中：**W05 封板 11-25、W06 AOP 封板 11-30、W07 事务 Day 1 完成 12-01**。
+M0 封板 10-27 → M1 封板 11-20 → M2 Spring 内核进行中：**W05 封板 11-25、W06 AOP 封板 11-30、W07 事务 Day 1/2 完成（12-01 / 12-02）**。
 
-- **下一步：W07 Day 2 = 事务隔离**（H2 两条连接造脏读 / 不可重复读 / 幻读，四级矩阵）。
-- W07 Day1 战果：8 个形态 8/8 + 传播 P1/P2/P3。
-- 题库：Java基础 24 / Java并发 12 / Spring 21（M2 只要 6 道，已超额）。
+- **下一步：W07 Day 3 = 嵌套事务 `NESTED`（savepoint）**，顺带收 `MANDATORY` / `NEVER` 的报错原文。开工先验 `nestedTransactionAllowed` 默认 false。
+- W07 Day1 战果：8 个形态 8/8 + 传播 P1/P2/P3。Day2：四级别 × 五现象矩阵，`isolation` 落点钉到源码行号。
+- 题库：Java基础 24 / Java并发 12 / Spring 23（M2 只要 6 道，已超额）。
 - 待办：w05 的 `pom.xml` 本机没 Maven、未验证；装 Maven 后和 `run.sh day5.BoardCheck` 对撞。
 
 ## 目录职责
@@ -50,6 +50,7 @@ M0 封板 10-27 → M1 封板 11-20 → M2 Spring 内核进行中：**W05 封板
 - **W05 IOC/DI**：价值是「3 个调用点 → 1 个装配点」；Bean 在 `refresh()` 里造完；循环依赖差别只有三行顺序（582 造→613 暴露→619 灌）；生命周期 ①构造→②BPP.before→③@PostConstruct→④afterPropertiesSet→⑤initMethod→⑥BPP.after；**prototype 销毁 0 次**；提前创建 → `not eligible for auto-proxying` = 代理套不上 = 事务/异步必然失效；`@Autowired` 多候选按**字段名**回退；集合**不是**兜底。
 - **W06 AOP**：代理在 `wrapIfNecessary:328` 套上；`this.xxx()` 用纯 JDK 代理就能证；`within(接口)` 命中 0 且不报错；写宽到 `execution(* …pkg..*.*(..))` 会连 `@Configuration` 的 `@Bean` 方法都拦（`..` 是「零个或多个」子包）；**容器不是造代理的必要条件**；`setOrder()` 在裸 `ProxyFactory` 里白写；`toString` +1、`equals/hashCode` +0；封板 `day4/BoardCheck` 43/43。
 - **W07 事务（当前）**：**「不滚」是主动提交**（`TransactionAspectSupport:684-689` 的 else 里直接 commit），受检异常下 `begin=1 commit=1`、看着正常但数据留库里；判据只有 `DefaultTransactionAttribute:186` 一行 RuntimeException||Error；`TransactionTemplate` 对同一受检异常反而会滚（方向相反）。**传播的本质是「换不换连接」**：REQUIRED 同 conn、内层看得见外层未提交行、外层回滚内层白干；REQUIRES_NEW 换 conn、内层只看到 2 行、外层回滚带不走。**final 方法跑在 Objenesis 造的「空壳」上**（构造器没跑 → `No DataSource specified` / NPE）；`getTransaction`/`commit`/`rollback` 都是 final，装电表只能覆写 `do*` 系列。
+- **W07 隔离（12-02）**：H2 2.2.224 实测矩阵 —— 脏读只在 RU 发生（RU 没被降级，读到未提交 999）；不可重复读 / 幻读 / 丢失更新在 RC 全发生、RR 起全挡（H2 的 RR 是快照，不是 MySQL 的间隙锁）；**写偏斜四个级别全没挡**（各改一行，写写冲突检测不到，最终总额 -100）。级别调高的代价在写：RC 覆盖成功（丢失更新），RR/SER 抛 `40001 Deadlock detected`（其实是并发写冲突）→ 真实成本是「写要能重试」。`isolation` 落点：模板 RR 连接 2→4→2、注解 SER 连接 8；**内层写级别静默无效**（`:493` 第三个参数 false，不进 doBegin），开 `validateExistingTransaction` 才抛（消息含 `(unknown)`，因线程变量为 null）。默认级别 = 「不下指令」，不设也不还原。
 
 ## 工作方式的硬教训（每条踩过两次以上）
 
@@ -72,6 +73,10 @@ M0 封板 10-27 → M1 封板 11-20 → M2 Spring 内核进行中：**W05 封板
 - 日志里的数字要么来自变量、要么别写具体值。
 - **实验脚手架比被测对象更容易骗人**：验「看不见未提交」必须新开连接，用 `DataSourceUtils.getConnection()` 会拿到自己事务里那条。
 - **学员说「原文档」时先问清是哪一份**（整篇 / 某节 / 上一轮回答），别猜着改文件（12-01 发生过）。
+- **想在事务结束后读那条连接，`DriverManagerDataSource` 不行**（已关，报 90007）→ 用 `SingleConnectionDataSource(raw, true)`，它交出「关不掉」的代理。
+- **造异常场景，初始值必须贴边界**：写偏斜第一版用两行各 1000，扣完还剩 1700，四个级别全打「被挡住」，缺陷发生了也看不出来。
+- **报错文案 ≠ 错误含义**：H2 的 `40001` 写 `Deadlock detected`，实际是并发写冲突；判断以错误码为准。
+- **矩阵/表格对齐要按显示宽度补空格**（中文占两格），`%-14s` 一定歪。工具方法写在 support 里，别每次肉眼调。
 
 ## 断档口径
 

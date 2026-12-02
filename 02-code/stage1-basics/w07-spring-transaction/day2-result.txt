@@ -1,0 +1,111 @@
+# W07 Day 2 · 快照（2026-12-02）
+# 环境：JDK 17.0.12 / Spring 5.3.39 / H2 2.2.224 / 无 Maven，纯 javac
+# 编译：export PATH 固定 17 后 rm -rf out && javac -encoding UTF-8 -cp "lib/*"（13 文件 / 23 class，major 61）
+# 运行：java -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8（不加第二个参数，重定向会写成 GBK）
+# 说明：以下数字全部来自变量，不是手写的；换库换版本后请重新生成，别照抄。
+
+############## 入口 1/2 · IsolationLevels ##############
+IsolationLevels · 隔离级别实测（H2 内存库，两条连接模拟两个会话）
+  H2 版本        = 2.2.224 (2023-09-17)
+  新连接默认级别 = 2 READ_COMMITTED    <- H2 默认是读已提交，和 MySQL 的默认不一样
+  设成 RU 之后读回 = 1    <- 没有悄悄降级成 RC，所以下面真能造出脏读
+  每段的初始数据：account 两行，alice / bob 各 1000（除了写偏斜那段改成各 100）
+
+== A 脏读：读到别人「还没提交、而且马上要回滚」的值 ==
+  RU  c1 改 999 未提交，c2 读到 999；c1 回滚后 c2 再读 = 1000   ← 脏读
+  RC  c1 改 999 未提交，c2 读到 1000；c1 回滚后 c2 再读 = 1000   ← 读不到，安全
+  -> RU 读到的是 999，一个 c1 马上就用 rollback 抹掉的值。
+     注意后半句：c1 回滚之后，c2 再读一次又变回 1000 ——
+     脏读最坑的地方不是「读错了」，是「同一份数据在你手里自己变了」。
+
+== B 不可重复读：同一个事务里，同一条 SQL 两次结果不同 ==
+  RC  c1 第一次读 = 1000，c2 改成 555 并提交，c1 再读 = 555   ← 变了
+  RR  c1 第一次读 = 1000，c2 改成 555 并提交，c1 再读 = 1000   ← 没变
+  -> RC 下第二次读到 555：c2 只是 update 了一行并提交，c1 的事务还没结束，
+     它的「读」就被换掉了。RR 下两次都是 1000，因为第一次读就定下了快照。
+
+== C 幻读：同一个范围，前后多出了行 ==
+  （查的是 WHERE balance >= 100 的行数，不是 COUNT(*)：幻读是「范围里凭空多一行」，
+    用全表行数也能测，但用条件范围更贴近真实业务里的列表查询）
+  RC  c1 第一次数到 2 行，c2 插一行 id=3 并提交，c1 再数 = 3 行   ← 多了
+  RR  c1 第一次数到 2 行，c2 插一行 id=3 并提交，c1 再数 = 2 行   ← 没多
+  -> RC 下 2 行变 3 行；RR 下还是 2 行。
+     教科书里「RR 挡不住幻读」是 MySQL 用行锁实现时的说法；
+     H2 的 RR 是快照隔离，整个事务看的是同一份快照，幻读顺带一起挡了。
+
+== D 丢失更新：我按旧值算出来的结果，把别人刚提交的值盖掉 ==
+  （c1 先读 1000，c2 改成 555 提交，c1 用「1000 + 100」写回）
+  RC  c1 读到 1000 → c2 提交 555 → c1 写 1100：写入成功；库里最终 = 1100   ← 555 被覆盖
+  RR  c1 读到 1000 → c2 提交 555 → c1 写 1100：写入失败 40001 Deadlock detected. The current transaction was rolled back.；库里最终 = 555   ← 冲突被挡
+  SER c1 读到 1000 → c2 提交 555 → c1 写 1100：写入失败 40001 Deadlock detected. The current transaction was rolled back.；库里最终 = 555   ← 冲突被挡
+  -> RC 下写入成功，终点是 1100：555 这个值从来没被人看见就没了，这就是丢失更新。
+     RR / SER 下 H2 当场抛 40001（Deadlock detected，事务已被回滚）——
+     它挡住的代价是「你的写要能被重试」，业务代码里不加重试就是一条 500。
+
+== E 写偏斜：各改一行，各自都合法，合起来不合法 ==
+  规则：账户总余额不许小于 0。两行各 100（总 200），两个事务各自读到 200，
+  各自判断「扣 150 之后还剩 50，合法」，然后各扣一行 —— 最终总额 -100。
+  RU  c1 读到总额 200、c2 读到总额 200，各扣 150，最终总额 = -100   ← 约束被破坏，没人报错
+  RC  c1 读到总额 200、c2 读到总额 200，各扣 150，最终总额 = -100   ← 约束被破坏，没人报错
+  RR  c1 读到总额 200、c2 读到总额 200，各扣 150，最终总额 = -100   ← 约束被破坏，没人报错
+  SER c1 读到总额 200、c2 读到总额 200，各扣 150，最终总额 = -100   ← 约束被破坏，没人报错
+  -> 四个级别全都没挡住，包括 SERIALIZABLE。
+     H2 2.2.224 的 SERIALIZABLE 是「快照 + 写写冲突检测」：两个事务写的是不同行，
+     检测不到冲突，就都放行。写偏斜只能靠 SELECT ... FOR UPDATE 或应用层加锁，
+     所以「把隔离级别调到最高就万事大吉」这句话是错的。
+
+== F 矩阵：四个级别 × 五种现象（同一套探针，跑一遍填一格）==
+  现象          RU      RC      RR      SER
+  脏读          发生    挡住    挡住    挡住    
+  不可重复读    发生    发生    挡住    挡住    
+  幻读          发生    发生    挡住    挡住    
+  丢失更新      发生    发生    挡住    挡住    
+  写偏斜        发生    发生    发生    发生    
+  -> 这张表是跑出来的，不是查文档抄的；换一个库、换一个版本，
+     至少 REPEATABLE_READ 那一列会变（MySQL 的 RR 靠间隙锁，H2 靠快照）。
+
+一句话：隔离级别管的不是「数据对不对」，是「你在事务里能看到多少别人正在做的事」。
+档位越高，看到的东西越少，但写冲突会从「悄悄覆盖」变成「当场报错」。
+
+############## 入口 2/2 · IsolationWiring ##############
+IsolationWiring · 隔离级别到底落到哪一层
+  （数值口径：1=RU 2=RC 4=RR 8=SER，和 java.sql.Connection 的常量一致）
+
+== A 模板上写 REPEATABLE_READ：会落到连接上，也会还原 ==
+  事务前 raw 的级别           = 2
+  事务内 连接上的级别         = 4   ← 4 = REPEATABLE_READ
+  事务内 线程变量里的级别     = 4
+  事务后 raw 的级别           = 2   ← 改回去了（DataSourceUtils:246 的 setTransactionIsolation(previous)）
+
+== B 注解上写 SERIALIZABLE：走的是同一条路 ==
+  Bean 是 CGLIB 代理           = true   ← 注解只有穿过代理才有人读
+  方法里读到的连接级别         = 8   ← 8 = SERIALIZABLE
+  方法里读到的线程变量         = 8
+  事务后 raw 的级别           = 2   ← 又还原成 2
+  -> 注解没有自己一套机制：TransactionInterceptor 把 isolation 读成 TransactionDefinition，
+     再交给同一个 DataSourceTransactionManager.doBegin（DataSourceTransactionManager:279）。
+
+== C 内层再写一个级别：静默无效 ==
+  外层（默认）连接级别         = 2
+  内层（要 SER）连接级别       = 2   ← 没变成 8，也没报错
+  内层线程变量                 = null   ← null：外层用的默认级别，压根没写进去
+  -> 内层是「参与型」：不走 doBegin，所以没人调 setTransactionIsolation；
+     线程变量也只在新建同步时才写（AbstractPlatformTransactionManager:533），参与时保留外层的值。
+     一句话：REQUIRED 的内层写啥都没用，级别由最外层决定。
+
+== D 打开 validateExistingTransaction：才有人抱怨 ==
+  内层抛 org.springframework.transaction.IllegalTransactionStateException
+  原文   Participating transaction with definition [PROPAGATION_REQUIRED,ISOLATION_SERIALIZABLE] specifies isolation level which is incompatible with existing transaction: (unknown)
+  -> 括号里的 (unknown) 不是笔误：线程变量里是 null（外层用的默认级别），
+     源码就是拿 null 分支拼出来的这句（AbstractPlatformTransactionManager:474-484）。
+     这个开关默认 false —— 所以线上默认是「静默忽略」，不是「报错」。
+
+== E 连接上残留 RU、注解用默认级别：不设也不还原 ==
+  事务前 raw 的级别           = 1   ← 有人手工改成 RU 了
+  事务内 连接上的级别         = 1   ← 还是 1，事务没管它
+  事务内 线程变量             = null   ← null，属性里写的就是默认
+  事务后 raw 的级别           = 1   ← 也没还原成 2
+  -> 「默认」的意思是「不下指令」，不是「设成 READ_COMMITTED」。
+     prepareConnectionForTransaction 里那个 if（DataSourceUtils:208）只在显式写了级别时才进。
+     连接池场景下这就是隐患：谁把连接改脏了，下一个业务捡到的是脏的那个 ——
+     只是它是「隔离级别脏」，不报错、不打印、只在偶发读到不该看的数据时露头。
