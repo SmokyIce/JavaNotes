@@ -14,6 +14,7 @@
 > W06 Day 4 补 Q17 / Q18（`@Transactional` 失效按两层归类 / 封板为什么写成断言）。
 > W07 Day 1 补 Q19 / Q20 / Q21（受检异常为什么主动提交 / 传播的本质是换连接 / `final` 方法跑在空壳上）。
 > W07 Day 2 补 Q22 / Q23（四级别到底差在哪 / `isolation` 写了没生效的四种情况）。
+> W07 Day 3 补 Q24 / Q25（`NESTED` 怎么实现、怎么和 `REQUIRES_NEW` 选 / 四种「不干活」的传播各差在哪）。
 > 「项目案例」是按常见场景写的**讲稿模板**，细节和数字换成自己项目里的真实版本再背。
 
 ## 题目
@@ -1188,3 +1189,102 @@ H2 的 RR 走快照隔离，第一次读就把整份数据钉住，幻读顺带�
 > 结果这段逻辑被另一个 `@Transactional` 方法调用，级别一点没变，还偶发 `40001` 报错
 > —— 因为最外层是默认 RC，内层那句话被忽略，而真正提高级别的另有其人。
 > 落点：**级别写在最外层入口上，并且写清楚为什么需要它**；内层写了只会给人错觉。
+
+---
+
+### 24. `PROPAGATION_NESTED` 是怎么实现的？和 `REQUIRES_NEW` 怎么选？
+
+**我的回答（自己的话）：**
+
+`NESTED` 的本质是**保存点**（savepoint），不是新事务。
+
+- 不换连接、不 `begin`：在**已有事务的同一条连接**上执行 `Connection.setSavepoint("SAVEPOINT_1")`；
+- 内层「提交」= `releaseSavepoint`，不是 `commit`；内层「回滚」= `rollback(savepoint)`，不是 `rollback()`；
+- 真正落地要等外层 `commit`。
+
+实测（`w07/day3/NestedTx`，两块电表：一层数事务管理器、一层数 JDBC）：
+
+```text
+S1 NESTED inner-fail（内层炸、外层 catch 住继续）
+  begin=1  commit=1  rollback=0
+  setSavepoint=1  rollback(sp)=1  release=1  commit=1
+  库里 [1, 2, 11, 12]      <- 内层那行 22 没了，外层两行都在
+
+S3 同场景换 REQUIRES_NEW
+  begin=2  suspend=1  resume=1  rollback=1
+  库里 [1, 2, 11, 12]      <- 结果一样，但多开了一个事务、多占了一条连接
+```
+
+所以选型只有两个问题：**内层要不要看见外层的未提交数据**（要就 `NESTED`），
+**内层要不要独立提交**（要就 `REQUIRES_NEW`）。
+
+**面试官可能追问：**
+
+- 「为什么 `NESTED` 内层失败，外层还能正常提交？」——回滚走的是保存点分支
+  （`AbstractPlatformTransactionManager:826`），分支里直接 `return`，**不会执行 `:845` 的
+  `doSetRollbackOnly`**，共享事务上没挂 rollback-only 标记；换成 `REQUIRED` 就挂上了，
+  外层 catch 住也照样 `UnexpectedRollbackException`。
+- 「什么情况下 `NESTED` 是白干？」——外层自己也要滚的时候。内层返回时就把保存点
+  `release` 掉了（`processCommit:732`），断点没了，外层 `rollback()` 一路到底。
+  实测 S2：内层成功了，库里照样 `[1, 2]`。
+- 「`NESTED` 有什么前提？」——连接必须支持保存点（JDBC 3.0），并且事务管理器的
+  `nestedTransactionAllowed` 得是 `true`。注意这个开关**抽象基类默认 false、`DataSourceTransactionManager`
+  构造器里改成了 true**（`:120` vs `:136`），别只看父类。
+- 「开销上差多少？」——`NESTED` 多一次 `setSavepoint` + 一次 `release`，不占新连接；
+  `REQUIRES_NEW` 要挂起外层、开新事务、可能要新连接。高并发下后者是连接池杀手。
+
+**项目里的实际案例：**
+
+> 讲稿模板：下单主流程里要「送优惠券」，券服务偶发超时。一开始用默认 `REQUIRED`，
+> 券一超时整个订单回滚，用户看到的是「下单失败」；改成 `NESTED` 之后，券失败只丢券那几行，
+> 订单照常提交、日志里记一条「发券失败待补」。
+> 落点：**「子步骤失败不该拖垮主流程」用 `NESTED`；「子步骤必须留痕、绝不能回滚」用 `REQUIRES_NEW`。**
+> 两者别混：前者外层一滚它也白干，后者才真的独立。
+
+---
+
+### 25. `MANDATORY` / `NEVER` / `NOT_SUPPORTED` / `SUPPORTS` 各是什么？哪个最危险？
+
+**我的回答（自己的话）：**
+
+这四个都是「不主动开事务」的传播，区别在**遇到已有事务时的态度**：
+
+| 传播 | 没有外层事务时 | 已有外层事务时 |
+| :--- | :--- | :--- |
+| `MANDATORY` | **抛异常**（必须有事务） | 加入 |
+| `NEVER` | 正常执行（不加事务） | **抛异常**（必须没有事务） |
+| `NOT_SUPPORTED` | 正常执行 | **挂起外层**，自己不带事务跑 |
+| `SUPPORTS` | 正常执行 | 加入 |
+
+报错原文（实测，`w07/day3/NestedTx` S6a / S6b）：
+
+```text
+MANDATORY 无外层：IllegalTransactionStateException: No existing transaction found for
+                  transaction marked with propagation 'mandatory'
+NEVER 有外层：    IllegalTransactionStateException: Existing transaction found for
+                  transaction marked with propagation 'never'
+```
+
+**最危险的是 `NOT_SUPPORTED`**，因为它**不报错**。它把外层事务挂起，用一条 `autocommit=true`
+的连接执行，所以内层写的东西当场落地，外层回滚也带不走。实测 S6c：内层插的 46 留下了，
+`commit` 计数却是 **0**（autocommit 下每条语句自己就是一个事务，没有显式 `commit()` 调用）。
+
+**面试官可能追问：**
+
+- 「`MANDATORY` 有什么用？」——语义断言。比如「这个方法必须挂在调用方的事务里，单独调就是 bug」，
+  用它比写注释强，至少会炸。
+- 「`NEVER` 和 `NOT_SUPPORTED` 都是「不要事务」，差在哪？」——`NEVER` 是**拒绝**（有事务就抛），
+  `NOT_SUPPORTED` 是**暂停**（有事务就挂起，继续跑）。前者能立刻暴露问题，后者会默默放行。
+- 「那 `SUPPORTS` 呢？」——「有就加入、没有就算」。适合只读查询：调用方有事务就跟着走，
+  没有也不额外开一个。
+- 「`NOT_SUPPORTED` 一般什么时候用？」——极少数场景，比如「写审计日志不希望被业务事务回滚带走」。
+  但真要做到这点，用 `REQUIRES_NEW` 更直白；`NOT_SUPPORTED` 得到的是「没有事务保护的写」，
+  很容易在出问题时才发现数据已经落了库。
+
+**项目里的实际案例：**
+
+> 讲稿模板：一个「发短信通知」的方法为了不影响主流程，标了 `NOT_SUPPORTED`。
+> 上线后主流程回滚，通知短信却已经发出去了，还写了一条「已通知」的记录留在库里，
+> 对账时被当成「已处理」。后来改成 `REQUIRES_NEW` + 明确的「通知中/已通知」状态机。
+> 落点：**要让一段逻辑不受回滚影响，用 `REQUIRES_NEW` 明确表达意图；
+> `NOT_SUPPORTED` 只说明「这里没有事务」，不说明「这里的写要保留」。**

@@ -400,3 +400,24 @@
   写偏斜初始值要贴边界（各 100）；表格按显示宽度补空格。
 - 事故记录：编辑 `MILESTONES.md` 时替换串把 12-01 那行接进了 12-02 行，随后又误把新行放到文件末尾，
   用两次小脚本按标记切开、插回正确位置才修好 —— **长表格行做替换，old_string 必须带整行边界，别只盯开头几个字**。
+
+## 2026-12-03（第二十四次执行 · W07 Day 3 嵌套事务）
+- 开工回归：清空 `out/` 全量重编 w07（13 文件 / 23 class，major 61）+ 跑 day1/day2 五个入口，全 exit=0、行数
+  49/76/50/61/41 与 12-02 一致，**无中断代码**；`01-notes` 未勾项只剩 `NESTED / savepoint`（= 今天的任务），
+  `02-code` 无空目录 → 无遗留需补。
+- 推进 W07 Day 3：新建 `day3/{NestedTx,NestOuter,NestInner}` + `day3/support/SavepointMeter`（包 DataSource、
+  动态代理数 JDBC 动作、给连接发 `conn#n` 编号）。工程 17 文件 / 29 class。
+  产出 `day3-result.txt`（177 行）+ `day3-spring-source.txt`（8 段源码）。
+- 六条结论：① `NESTED` 在管理器层「什么都没干」（begin=1 commit=1 rollback=0），内层提交 = `releaseSavepoint`（`:732`）、
+  回滚 = `rollback(savepoint)`（`:826`）；② 外层能继续提交是因为保存点分支 return，走不到 `:845` 的 `doSetRollbackOnly`；
+  ③ 保存点是断点不是保护罩（S2 外层炸 → release 后 rollback() 一路到底）；④ 与 REQUIRES_NEW 结果相同、代价不同
+  （begin 1 vs 2、conn#1 vs conn#2）；⑤ **`nestedTransactionAllowed` 默认是开的**（`:120` false / `:136` true），
+  计划里的 ⚠️ 被推翻；⑥ `NOT_SUPPORTED` 不报错、autocommit 跑，46 当场落地（commit 计数 0）。
+- 同步：W07 笔记（知识点加一格并把七格说明全部重编号 + Day 3 整节 8 小节 + 踩坑 +4 → 17 条 + 面试 +5 → 23 条 +
+  参考要点 Q8/Q9 + 打卡）、`Spring.md` 23 → **25 题**、`today.md`（12-03 + 下一时间盒 Day 4）、`MILESTONES.md`
+  （进展行 + Day 3 段 + 下一时间盒）、工程 `README.md`（§五 + 坑 11~14 + 待办）、`MEMORY.md`、`2026-12-03.md`。
+- 下次起点：**W07 Day 4 = `@Transactional` 写在哪一层才算数**（方法 → 目标类 → 接口/父类的查找顺序 +
+  `allowPublicMethodsOnly`）。⚠️ 先读 `AnnotationTransactionAttributeSource.computeTransactionAttribute`。
+- 本次坑（已进 MEMORY）：两块电表各用各的 `t0` 会造假顺序（`outer catch` 打到 `releaseSavepoint` 之前）→ 统一写 `Trace`；
+  表格标签用中文必歪 → 改 ASCII；快照重生成后行数从 184 变 177，**六个文件里的数字要一起改**；
+  `autocommit` 下没有 `commit()` 调用但数据已落地。

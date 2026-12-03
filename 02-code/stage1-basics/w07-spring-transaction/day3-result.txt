@@ -1,0 +1,177 @@
+# W07 Day 3 · 快照（2026-12-03）
+# 环境：JDK 17.0.12 / Spring 5.3.39 / H2 2.2.224 / 无 Maven，纯 javac
+# 编译：export PATH 固定 17 后 rm -rf out && javac -encoding UTF-8 -cp "lib/*"（17 文件 / 29 class，major 61）
+# 运行：java -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8（不加第二个参数，重定向会写成 GBK）
+# 说明：数字全部来自变量，不是手写的；时间戳每次跑都会变，只用于看先后顺序。
+#      两层电表写同一条时间线：普通行是业务/管理器动作，[jdbc] 行是连接上的真实方法调用。
+
+NestedTx · 嵌套事务 —— savepoint 到底省了什么
+H2 2.2.224 + 真 DataSourceTransactionManager，两块电表：管理器一层、JDBC 一层
+
+outer 的代理 = com.newt.java48.w07.day3.NestOuter$$EnhancerBySpringCGLIB$$6bd6fbe9（isCglibProxy=true）
+
+======== S0 前置：nestedTransactionAllowed 默认是开还是关 ========
+  AbstractPlatformTransactionManager 的字段默认值 = false（源码 :120）
+  但 DataSourceTransactionManager 的构造器里写了一句 setNestedTransactionAllowed(true)（源码 :136）
+  本工程的管理器继承自它 -> isNestedTransactionAllowed() = true
+  所以「默认不让用」说的是抽象基类，不是 JDBC 事务管理器；S7 会把它关掉给报错原文。
+
+======== S1 NESTED 内层炸 + 外层提交 ========
+    +37.965 ms  outer 进入 REQUIRED  conn#1  自己看得到 2 行
+    +39.152 ms  outer 插入 id=11（未提交）
+    +43.480 ms  [jdbc] setSavepoint      conn#1  (SAVEPOINT_1)
+    +47.533 ms  inner NESTED 进入    conn#1  自己看得到 3 行   <- 看得见外层未提交行
+    +48.017 ms  inner 插入 id=22，然后抛异常（期望只丢这一行）
+    +48.461 ms  [jdbc] rollback(sp)      conn#1
+    +49.357 ms  [jdbc] releaseSavepoint  conn#1
+    +49.628 ms  outer catch 住内层异常：内层 NESTED 失败 —— 继续干自己的活
+    +49.943 ms  outer 又插入 id=12，正常返回 -> 外层提交
+    +50.303 ms  [jdbc] commit            conn#1
+  ---- 事务管理器看到的 ----
+       +5.09 ms  begin#1    [main]
+      +50.57 ms  commit#1   [main]
+  ask=2 begin=1 commit=1 rollback=0 suspend=0 resume=0
+  JDBC 层 setSavepoint=1 release=1 rollback(sp)=1 commit=1 rollback()=0
+  调用方拿到 = 无（正常返回）
+  库里剩下的 id = [1, 2, 11, 12]
+  预期：11/12 留下，22 没了
+
+======== S2 NESTED 内层好 + 外层炸 ========
+     +1.183 ms  outer 进入 REQUIRED  conn#1  自己看得到 2 行
+     +1.527 ms  outer 插入 id=11
+     +1.732 ms  [jdbc] setSavepoint      conn#1  (SAVEPOINT_1)
+     +2.104 ms  inner NESTED 进入    conn#1  自己看得到 3 行
+     +2.286 ms  inner 插入 id=22，方法即将返回 —— 返回时释放保存点，真正的提交在外层
+     +2.370 ms  [jdbc] releaseSavepoint  conn#1
+     +2.503 ms  outer 插入 id=12，然后抛异常 -> 整体回滚
+     +2.824 ms  [jdbc] rollback()        conn#1
+  ---- 事务管理器看到的 ----
+       +0.18 ms  begin#1    [main]
+       +2.71 ms  rollback#1 [main]
+  ask=2 begin=1 commit=0 rollback=1 suspend=0 resume=0
+  JDBC 层 setSavepoint=1 release=1 rollback(sp)=0 commit=0 rollback()=1
+  调用方拿到 = IllegalStateException: 外层失败
+  库里剩下的 id = [1, 2]
+  预期：一个都不留
+
+======== S3 REQUIRES_NEW 同场景 ========
+     +1.454 ms  outer 进入 REQUIRED  conn#1  自己看得到 2 行
+     +2.152 ms  outer 插入 id=11（未提交）
+     +3.475 ms  inner REQUIRES_NEW   conn#2  自己看得到 2 行   <- 换了连接，看不到外层的
+     +3.730 ms  inner 插入 id=22，然后抛异常
+     +3.916 ms  [jdbc] rollback()        conn#2
+     +4.386 ms  outer catch 住内层异常：内层 REQUIRES_NEW 失败 —— 继续干自己的活
+     +4.606 ms  outer 又插入 id=12，正常返回 -> 外层提交
+     +4.779 ms  [jdbc] commit            conn#1
+  ---- 事务管理器看到的 ----
+       +0.16 ms  begin#1    [main]
+       +2.48 ms  suspend#1  [main]
+       +2.67 ms  begin#2    [main]
+       +3.84 ms  rollback#1 [main]
+       +4.22 ms  resume#1   [main]
+       +4.70 ms  commit#1   [main]
+  ask=2 begin=2 commit=1 rollback=1 suspend=1 resume=1
+  JDBC 层 setSavepoint=0 release=0 rollback(sp)=0 commit=1 rollback()=1
+  调用方拿到 = 无（正常返回）
+  库里剩下的 id = [1, 2, 11, 12]
+  预期：11/12 留下，22 没了（代价见计数器）
+
+======== S4 REQUIRED 同场景 ========
+     +1.153 ms  outer 进入 REQUIRED  conn#1  自己看得到 2 行
+     +1.468 ms  outer 插入 id=11（未提交）
+     +1.920 ms  inner REQUIRED 进入  conn#1  自己看得到 3 行
+     +2.112 ms  inner 插入 id=22，然后抛异常
+     +2.316 ms  outer catch 住内层异常：内层 REQUIRED 失败 —— 以为可以继续
+     +2.510 ms  outer 又插入 id=12，正常返回
+     +2.717 ms  [jdbc] rollback()        conn#1
+  ---- 事务管理器看到的 ----
+       +0.19 ms  begin#1    [main]
+       +2.61 ms  rollback#1 [main]
+  ask=2 begin=1 commit=0 rollback=1 suspend=0 resume=0
+  JDBC 层 setSavepoint=0 release=0 rollback(sp)=0 commit=0 rollback()=1
+  调用方拿到 = UnexpectedRollbackException: Transaction rolled back because it has been marked as rollback-only
+  库里剩下的 id = [1, 2]
+  预期：全丢 + UnexpectedRollbackException
+
+======== S5 没有外层事务时用 NESTED ========
+     +0.153 ms  调用方直接调 inner.nestedOk()，外层没有任何事务
+     +0.869 ms  inner NESTED 进入    conn#1  自己看得到 2 行
+     +1.089 ms  inner 插入 id=22，方法即将返回 —— 返回时释放保存点，真正的提交在外层
+     +1.241 ms  [jdbc] commit            conn#1
+  ---- 事务管理器看到的 ----
+       +0.33 ms  begin#1    [main]
+       +1.17 ms  commit#1   [main]
+  ask=1 begin=1 commit=1 rollback=0 suspend=0 resume=0
+  JDBC 层 setSavepoint=0 release=0 rollback(sp)=0 commit=1 rollback()=0
+  调用方拿到 = 无（正常返回）
+  库里剩下的 id = [1, 2, 22]
+  预期：就是普通事务，22 提交
+
+======== S6a MANDATORY 无外层 ========
+     +0.143 ms  外层没有事务，直接调 inner.mandatory()
+  ---- 事务管理器看到的 ----
+  ask=1 begin=0 commit=0 rollback=0 suspend=0 resume=0
+  JDBC 层 setSavepoint=0 release=0 rollback(sp)=0 commit=0 rollback()=0
+  调用方拿到 = IllegalTransactionStateException: No existing transaction found for transaction marked with propagation 'mandatory'
+  库里剩下的 id = [1, 2]
+  预期：拒绝，方法体不执行
+
+======== S6b NEVER 有外层 ========
+     +1.086 ms  outer 进入 REQUIRED  conn#1  自己看得到 2 行
+     +1.366 ms  outer 插入 id=11（未提交），然后调 inner.never()
+     +1.647 ms  outer catch 住：IllegalTransactionStateException —— 外层照常提交
+     +1.738 ms  outer 正常返回
+     +1.882 ms  [jdbc] commit            conn#1
+  ---- 事务管理器看到的 ----
+       +0.15 ms  begin#1    [main]
+       +1.81 ms  commit#1   [main]
+  ask=2 begin=1 commit=1 rollback=0 suspend=0 resume=0
+  JDBC 层 setSavepoint=0 release=0 rollback(sp)=0 commit=1 rollback()=0
+  调用方拿到 = 无（正常返回）
+  库里剩下的 id = [1, 2, 11]
+  预期：拒绝，外层不受影响
+
+======== S6c NOT_SUPPORTED 有外层 ========
+     +1.237 ms  outer 进入 REQUIRED  conn#1  自己看得到 2 行
+     +1.588 ms  outer 插入 id=11（未提交），然后调 inner.notSupported()
+     +3.583 ms  inner NOT_SUPPORTED  conn#2  autocommit=true   <- 没事务了
+     +4.495 ms  inner 插入 id=46，此刻旁观者已经能看到（autocommit 直接提交）
+     +5.621 ms  outer 从 inner 返回，旁观者此刻看到 [1, 2, 46] <- 46 已经提交了
+     +5.907 ms  [jdbc] rollback()        conn#1
+  ---- 事务管理器看到的 ----
+       +0.35 ms  begin#1    [main]
+       +1.76 ms  suspend#1  [main]
+       +4.75 ms  resume#1   [main]
+       +5.80 ms  rollback#1 [main]
+  ask=2 begin=1 commit=0 rollback=1 suspend=1 resume=1
+  JDBC 层 setSavepoint=0 release=0 rollback(sp)=0 commit=0 rollback()=1
+  调用方拿到 = IllegalStateException: 外层失败 -> 只能带走自己的 11
+  库里剩下的 id = [1, 2, 46]
+  预期：不报错，46 当场提交
+
+======== 汇总：两种「单位」的差别 ========
+case                           begin commit rollbk  susp   sp  rel rb(sp)  库里 id
+------------------------------------------------------------------------------------------------
+S1 NESTED inner-fail               1      1      0     0    1    1      1  [1, 2, 11, 12]
+S2 NESTED outer-fail               1      0      1     0    1    1      0  [1, 2]
+S3 REQUIRES_NEW inner-fail         2      1      1     1    0    0      0  [1, 2, 11, 12]
+S4 REQUIRED inner-fail             1      0      1     0    0    0      0  [1, 2]
+S5 NESTED no-outer                 1      1      0     0    0    0      0  [1, 2, 22]
+S6a MANDATORY no-outer             0      0      0     0    0    0      0  [1, 2]
+S6b NEVER in-tx                    1      1      0     0    0    0      0  [1, 2, 11]
+S6c NOT_SUPPORTED in-tx            1      0      1     1    0    0      0  [1, 2, 46]
+------------------------------------------------------------------------------------------------
+begin/commit/rollbk = 事务管理器层的物理动作（doBegin / doCommit / doRollback）
+sp/rel/rb(sp)       = JDBC 连接上的 setSavepoint / releaseSavepoint / rollback(Savepoint)
+
+======== S7 关掉 nestedTransactionAllowed 之后再写 NESTED ========
+     +1.605 ms  outer 进入 REQUIRED  conn#1
+     +2.091 ms  outer 插入 id=11，然后直接调 inner.nestedOk()（不 catch）
+     +2.680 ms  [jdbc] rollback()        conn#1
+       +0.53 ms  begin#1    [main]
+       +2.57 ms  rollback#1 [main]
+  ask=2 begin=1 commit=0 rollback=1 suspend=0 resume=0
+  JDBC 层 setSavepoint=0 release=0 rollback(sp)=0 commit=0 rollback()=1（一个保存点都没打）
+  调用方拿到 = NestedTransactionNotSupportedException: Transaction manager does not allow nested transactions by default - specify 'nestedTransactionAllowed' property with value 'true'
+  库里剩下的 id = [1, 2]
+  -> 异常抛在进入内层方法之前，外层那行 11 一起回滚；报错原文点明了要改哪个属性。

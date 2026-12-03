@@ -1,0 +1,149 @@
+# W07 Day 3 · 源码对照（2026-12-03）
+# jar：spring-tx-5.3.39-sources.jar（348,633 B）+ spring-jdbc-5.3.39-sources.jar（431,850 B）
+#      两个都从 repo1.maven.org 下，http=200；行号就是 sources jar 里的原文行号，可直接用 IDE 跳。
+# 读法：每一段先给「输出里看到的现象」，再给「源码里对应的那几行」，最后一句说明为什么。
+
+=============== 1. NESTED 的开关：默认关，但 JDBC 管理器替你打开了 ===============
+# 输出 S0：isNestedTransactionAllowed() = true
+# 输出 S7：关掉之后再写 NESTED，拿到 NestedTransactionNotSupportedException（原文见 3）。
+AbstractPlatformTransactionManager.java
+ 120  	private boolean nestedTransactionAllowed = false;
+
+DataSourceTransactionManager.java
+ 135  	public DataSourceTransactionManager() {
+ 136  		setNestedTransactionAllowed(true);
+ 137  	}
+
+# 所以「默认不让用」这句话只对抽象基类成立。凡是继承 DataSourceTransactionManager 的
+# （包括本工程的 CountingTxManager），NESTED 拿来就能用，不会抛异常 ——
+# 计划里那句「大概率先拿到 NestedTransactionNotSupportedException」是错的，靠这两行纠正。
+
+=============== 2. NESTED 走哪个分支：同一条连接上打保存点 ===============
+# 输出 S1/S2：begin 一次都没多，JDBC 层多了一次 setSavepoint。
+AbstractPlatformTransactionManager.java
+ 442  		if (definition.getPropagationBehavior() == TransactionDefinition.PROPAGATION_NESTED) {
+ 443  			if (!isNestedTransactionAllowed()) {
+ 451  			if (useSavepointForNestedTransaction()) {
+ 452  				// Create savepoint within existing Spring-managed transaction,
+ 453  				// through the SavepointManager API implemented by TransactionStatus.
+ 454  				// Usually uses JDBC savepoints. Never activates Spring synchronization.
+ 455  				DefaultTransactionStatus status =
+ 456  						prepareTransactionStatus(definition, transaction, false, false, debugEnabled, null);
+ 457  				status.createAndHoldSavepoint();
+ 458  				return status;
+
+ 1068  	protected boolean useSavepointForNestedTransaction() {
+ 1069  		return true;
+
+# 三个参数值得盯一下：prepareTransactionStatus(definition, transaction, false, false, ...)
+#   第三个 false = newTransaction=false  -> 不会去调 doBegin，所以 begin 次数不变
+#   第四个 false = newSynchronization=false -> 不会再初始化一遍事务同步
+# 换句话说：NESTED 从头到尾用的都是外层那条连接、外层那个物理事务。
+
+=============== 3. 不允许嵌套时的报错原文 ===============
+# 输出 S7：NestedTransactionNotSupportedException: Transaction manager does not allow
+#          nested transactions by default - specify 'nestedTransactionAllowed' property with value 'true'
+ 443  			if (!isNestedTransactionAllowed()) {
+ 444  				throw new NestedTransactionNotSupportedException(
+ 445  						"Transaction manager does not allow nested transactions by default - " +
+ 446  						"specify 'nestedTransactionAllowed' property with value 'true'");
+
+# 注意它的措辞是 "by default"：默认关，但可以开。异常抛在进入内层方法之前，
+# 所以内层方法体一行都没执行（输出里 inner 那句日志根本没出现），外层跟着回滚。
+
+=============== 4. 保存点是怎么造出来的：三层转发，最后落在 Connection 上 ===============
+# 输出 S1：setSavepoint conn#1 (SAVEPOINT_1) —— 名字里那个 1 是 ConnectionHolder 的计数器。
+AbstractTransactionStatus.java
+ 139  	public void createAndHoldSavepoint() throws TransactionException {
+ 140  		setSavepoint(getSavepointManager().createSavepoint());
+ 141  	}
+
+JdbcTransactionObjectSupport.java
+ 149  	public Object createSavepoint() throws TransactionException {
+ 150  		ConnectionHolder conHolder = getConnectionHolderForSavepoint();
+ 152  			if (!conHolder.supportsSavepoints()) {
+ 153  				throw new NestedTransactionNotSupportedException(
+ 154  						"Cannot create a nested transaction because savepoints are not supported by your JDBC driver");
+ 157  			if (conHolder.isRollbackOnly()) {
+ 158  				throw new CannotCreateTransactionException(
+ 159  						"Cannot create savepoint for transaction which is already marked as rollback-only");
+ 161  			return conHolder.createSavepoint();
+
+ConnectionHolder.java
+ 185  	public Savepoint createSavepoint() throws SQLException {
+ 186  		this.savepointCounter++;
+ 187  		return getConnection().setSavepoint(SAVEPOINT_NAME_PREFIX + this.savepointCounter);
+
+# 这里有个不显眼但有用的守卫（:157）：连接已经被标成 rollback-only 时，连保存点都不让打，
+# 直接 CannotCreateTransactionException。也就是说「外层注定要滚，内层还想开个补救点」是不成立的。
+
+=============== 5. 内层的「提交」= 释放保存点，不是提交事务 ===============
+# 输出 S1：内层是失败退出的，releaseSavepoint 紧跟在 rollback(sp) 后面（回滚顺手释放），
+#           commit 只有最后那一次 —— 内层没有提交过任何东西。
+# 输出 S2：内层正常返回，releaseSavepoint 当场出现，commit 一次都没有；可库里什么都没留下。
+AbstractPlatformTransactionManager.java  processCommit
+ 732  				if (status.hasSavepoint()) {
+ 733  					if (status.isDebug()) {
+ 734  						logger.debug("Releasing transaction savepoint");
+ 735  					}
+ 736  					unexpectedRollback = status.isGlobalRollbackOnly();
+ 737  					status.releaseHeldSavepoint();
+ 738  				}
+ 739  				else if (status.isNewTransaction()) {
+
+# 这就是「保存点不是保护罩，是断点」的源码依据：内层成功只是把断点撤掉（release），
+# 真正的 commit 要等外层。断点一旦撤掉，外层再滚就一路滚到底 —— 输出 S2 的 rollback() 就是这么来的。
+
+=============== 6. 内层的「回滚」= 回到保存点，不是回滚事务 ===============
+# 输出 S1：rollback(sp) 1 次、rollback() 0 次，库里 11/12 还在，只有 22 没了。
+AbstractPlatformTransactionManager.java  processRollback
+ 826  				if (status.hasSavepoint()) {
+ 827  					if (status.isDebug()) {
+ 828  						logger.debug("Rolling back transaction to savepoint");
+ 829  					}
+ 830  					status.rollbackToHeldSavepoint();
+ 831  				}
+ 832  				else if (status.isNewTransaction()) {
+
+# 关键在后面：这个分支一旦命中就 return 了，走不到 :845 的 doSetRollbackOnly(status)。
+# 所以「NESTED 内层失败」不会给共享事务挂 rollback-only 标记 —— 外层才敢继续提交。
+# 作为对照，S4 的 REQUIRED 内层失败正好掉进 :845，标记挂上，外层 catch 了也白搭。
+
+JdbcTransactionObjectSupport.java
+ 172  	public void rollbackToSavepoint(Object savepoint) throws TransactionException {
+ 173  		ConnectionHolder conHolder = getConnectionHolderForSavepoint();
+ 175  			conHolder.getConnection().rollback((Savepoint) savepoint);
+ 176  			conHolder.resetRollbackOnly();
+
+# :176 那句 resetRollbackOnly 是保险丝：真被标过 rollback-only 的连接，回到保存点时顺手清掉。
+
+=============== 7. 另外三种传播：拒绝两句、挂起一个 ===============
+# 输出 S6a：IllegalTransactionStateException: No existing transaction found ... 'mandatory'
+AbstractPlatformTransactionManager.java  getTransaction（当前没有事务）
+ 361  		if (def.getPropagationBehavior() == TransactionDefinition.PROPAGATION_MANDATORY) {
+ 362  			throw new IllegalTransactionStateException(
+ 363  					"No existing transaction found for transaction marked with propagation 'mandatory'");
+
+# 输出 S6b：IllegalTransactionStateException: Existing transaction found ... 'never'
+AbstractPlatformTransactionManager.java  handleExistingTransaction（当前已有事务）
+ 412  		if (definition.getPropagationBehavior() == TransactionDefinition.PROPAGATION_NEVER) {
+ 413  			throw new IllegalTransactionStateException(
+ 414  					"Existing transaction found for transaction marked with propagation 'never'");
+
+ 417  		if (definition.getPropagationBehavior() == TransactionDefinition.PROPAGATION_NOT_SUPPORTED) {
+ 418  			if (debugEnabled) {
+ 419  				logger.debug("Suspending current transaction");
+ 420  			}
+ 421  			Object suspendedResources = suspend(transaction);
+
+# 只有 NOT_SUPPORTED 不抛（输出 S6c）：它把外层挂起，然后用一条 autocommit 的连接跑。
+# 所以它插进去的 46 当场就提交了，外层再怎么滚也带不走 —— 这是它比 NEVER 更危险的地方：
+# NEVER 是「明确拒绝」，NOT_SUPPORTED 是「默默放行、只是没有事务保护」。
+
+=============== 8. 一句话串起来 ===============
+# 同一个物理事务 + 一个命名保存点（SAVEPOINT_1）：
+#   内层成功 -> releaseSavepoint，等外层 commit
+#   内层失败 -> rollback(savepoint) + releaseSavepoint，不打 rollback-only 标记
+#   外层失败 -> rollback()，一路到底，保存点已经没了
+# 所以 NESTED 买到的是「局部可回滚」，付的代价是「必须在外层事务里，且不能跨连接」。
+# 要跨连接就只剩 REQUIRES_NEW（S3：begin 2 次、suspend 1 次，conn#1 和 conn#2 各干各的）。

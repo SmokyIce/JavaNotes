@@ -32,6 +32,7 @@ export PATH="/c/Program Files/Java/jdk-17/bin:$PATH"   # 必须先固定 17
 ./run.sh Propagation         # P1/P2/P3：REQUIRED vs REQUIRES_NEW
 ./run.sh IsolationLevels     # Day 2：四种隔离级别 + 五种读现象 + 矩阵
 ./run.sh IsolationWiring     # Day 2：isolation 写在注解 / 模板 / 连接上的区别
+./run.sh NestedTx            # Day 3：NESTED（保存点）+ 三种「拒绝型」传播
 ```
 
 > **为什么是 H2 而不是 MySQL**：这一周要验的是「事务边界」，不是「锁」。
@@ -61,10 +62,17 @@ w07-spring-transaction/
 │   ├── IsolationLevels.java         A~F  脏读 / 不可重复读 / 幻读 / 丢失更新 / 写偏斜 / 矩阵
 │   ├── IsolationWiring.java         A~E  级别写在注解、模板、连接上的差别
 │   └── support/Iso.java             按级别开连接 + 读数 + 按显示宽度对齐的 pad()
+├── src/main/java/com/newt/java48/w07/day3/
+│   ├── NestInner.java               内层：只换 propagation，方法体都一样
+│   ├── NestOuter.java               外层：四种组合 + 三种拒绝型传播
+│   ├── NestedTx.java                两块电表 + 汇总表 + 关掉开关的报错
+│   └── support/SavepointMeter.java  包 DataSource，数 setSavepoint / release / rollback(sp)
 ├── day1-result.txt                  三个入口的完整输出（185 行）
 ├── day1-spring-source.txt           11 段源码对照（行号与输出对撞）
 ├── day2-result.txt                  两个入口的完整输出（111 行）
-└── day2-spring-source.txt           8 段源码对照（行号取自 sources jar 原文）
+├── day2-spring-source.txt           8 段源码对照（行号取自 sources jar 原文）
+├── day3-result.txt                  一个入口的完整输出（177 行，8 个 case + 汇总表）
+└── day3-spring-source.txt           8 段源码对照（保存点从打上到释放的整条链）
 ```
 
 ## 三、Day 1 做了三段实验
@@ -202,7 +210,78 @@ E 连接残留 RU    事务内 1、事务后 1                              默�
 > 写进线程变量的是 `null`（`:532-534`），拼消息时走了 null 分支。
 > **在 Spring 内部，「默认级别」等于「没有值」。**
 
-## 五、这一周的坑
+## 五、Day 3 做了八段实验：savepoint 到底省了什么
+
+Day 1 比了「一起死」和「换连接」，今天补第三种：**同一条连接、同一个物理事务，只在里面打一个保存点。**
+
+难点是它几乎没有痕迹 —— 事务管理器那层一个动作都不多，所以今天装了**两块电表**：
+`CountingTxManager`（数 `doBegin` / `doCommit` / `doRollback`）+
+`SavepointMeter`（把 `DataSource` 包起来，数 `setSavepoint` / `releaseSavepoint` / `rollback(Savepoint)`）。
+两块表写同一条时间线，`[jdbc]` 开头的行就是连接上真实发生的方法调用。
+
+```text
+case                           begin commit rollbk  susp   sp  rel rb(sp)  库里 id
+S1 NESTED inner-fail               1      1      0     0    1    1      1  [1, 2, 11, 12]
+S2 NESTED outer-fail               1      0      1     0    1    1      0  [1, 2]
+S3 REQUIRES_NEW inner-fail         2      1      1     1    0    0      0  [1, 2, 11, 12]
+S4 REQUIRED inner-fail             1      0      1     0    0    0      0  [1, 2]
+S5 NESTED no-outer                 1      1      0     0    0    0      0  [1, 2, 22]
+S6a MANDATORY no-outer             0      0      0     0    0    0      0  [1, 2]
+S6b NEVER in-tx                    1      1      0     0    0    0      0  [1, 2, 11]
+S6c NOT_SUPPORTED in-tx            1      0      1     1    0    0      0  [1, 2, 46]
+```
+
+S1 的时间线（顺序才是证据，绝对值每次跑都会变）：
+
+```text
+ +44.3 ms  [jdbc] setSavepoint     conn#1 (SAVEPOINT_1)   <- 进入内层方法之前就打好了
+ +52.6 ms  inner NESTED 进入       conn#1 看得到 3 行      <- 看得见外层未提交的 11
+ +53.3 ms  [jdbc] rollback(sp)     conn#1                 <- 内层「回滚」只回到保存点
+ +53.8 ms  [jdbc] releaseSavepoint conn#1                 <- 回滚顺手把保存点释放掉
+ +54.2 ms  outer catch 住内层异常，继续插 id=12
+ +55.0 ms  [jdbc] commit           conn#1                 <- 整个 case 只有这一次 commit
+```
+
+四条要点：
+
+1. **NESTED 不动 `begin`，也不自己 `commit`。** 内层「提交」在 JDBC 层是 `releaseSavepoint`，
+   真正的 `commit` 只有外层那一次（`processCommit:732` 的 `if (status.hasSavepoint())` 分支）。
+2. **内层「回滚」是 `rollback(savepoint)`，一次 `rollback()` 都没有**（`processRollback:826`）。
+   这个分支一旦命中就 `return`，走不到 `:845` 的 `doSetRollbackOnly` —— **所以它不往共享事务上挂
+   rollback-only 标记，外层才敢继续提交**。这行源码就是「NESTED 能局部回滚」的全部秘密。
+3. **保存点不是保护罩，是断点。** S2 里内层成功只是把它 `release` 掉，外层一炸照样 `rollback()` 一路到底
+   —— 内层白干。NESTED 只在「内层失败、外层 catch 住继续走」这个形态里才有价值。
+4. **和 REQUIRES_NEW 比，结果一样、代价不同**：S1 与 S3 库里都是 `[1,2,11,12]`，
+   但 S3 是 `begin=2 + suspend=1`、`conn#2`（换连接、另开事务），S1 是 `begin=1`、始终 `conn#1`。
+   选型口径由此变成一句话：**要不要看见外层的未提交数据、要不要能独立提交**。
+
+### 三种「拒绝型」传播，只有两种会报错
+
+```text
+S6a MANDATORY 无外层   IllegalTransactionStateException: No existing transaction found ... 'mandatory'（:363）
+S6b NEVER 有外层       IllegalTransactionStateException: Existing transaction found ... 'never'（:414）
+S6c NOT_SUPPORTED      不报错，挂起外层，用 autocommit 的连接跑（:417）
+```
+
+`NOT_SUPPORTED` 比 `NEVER` 危险得多：`NEVER` 是**明确拒绝**，`NOT_SUPPORTED` 是**默默放行**。
+S6c 里内层插的 46 在 autocommit 下当场落地（`commit()` 调用 0 次，数据照样在），
+外层随后回滚只带走自己的 11 —— 库里剩 `[1, 2, 46]`。
+
+### 一个被推翻的假设：`nestedTransactionAllowed` 默认到底开不开
+
+计划里写着「默认 false，直接写 NESTED 大概率先拿到 `NestedTransactionNotSupportedException`」。
+实测 `isNestedTransactionAllowed() = true`，因为：
+
+```text
+AbstractPlatformTransactionManager:120   private boolean nestedTransactionAllowed = false;   <- 抽象基类确实关着
+DataSourceTransactionManager:136         setNestedTransactionAllowed(true);                  <- 构造器里打开了
+```
+
+所以「默认不让用」只对抽象基类成立。想让报错原文出现（S7），得手动 `setNestedTransactionAllowed(false)`，
+拿到的是 `Transaction manager does not allow nested transactions by default - specify 'nestedTransactionAllowed' property with value 'true'`
+—— 异常抛在进入内层方法之前，外层那行一起回滚，JDBC 层一个保存点都没打。
+
+## 六、这一周的坑
 
 1. **`getTransaction` / `commit` / `rollback` 都是 `final`**，想给事务管理器装电表只能覆写 protected 的
    `doGetTransaction` / `doBegin` / `doCommit` / `doRollback` / `doSuspend` / `doResume`。
@@ -226,11 +305,21 @@ E 连接残留 RU    事务内 1、事务后 1                              默�
 10. **造异常场景，初始值必须贴边界**：写偏斜第一版用两行各 1000，各扣 150 之后总额 1700，
     离 0 还远，四个级别全打「被挡住」—— 缺陷发生了也看不出来。改成各 100 才复现。
 
-## 六、待办
+11. **两套时钟混在一张时间线上会造假顺序**：第一版让 `SavepointMeter` 用自己的 `t0`，
+    结果快照里出现「`outer catch` 打在 `releaseSavepoint` 之前」的怪事 —— 跨两条时钟比大小没有意义。
+    改成两边都写 `Trace` 的同一条线之后，顺序才和源码一致。
+12. **表格里不要放中文标签**：`%-30s` 按字符数补空格，一个汉字占两格，八行全歪。
+    汇总表改用 ASCII 标签（`S1 NESTED inner-fail`），中文留在上面正文里。
+13. **`nestedTransactionAllowed` 的默认值要看子类**：抽象基类是 `false`，`DataSourceTransactionManager`
+    构造器里改成了 `true`。查一个「默认值」时，先确认手上有的是哪个类 —— 只看父类会得出相反结论。
+14. **`autocommit=true` 时没有 `commit()` 调用，但数据已经落地**：S6c 的 `commit` 计数是 0，
+    库里却有 46。用「commit 次数」判断「有没有写入」是错的。
+
+## 七、待办
 
 - [x] **Day 2：事务隔离**（2026-12-02）—— 四级别 × 五现象跑出矩阵，顺带把 `isolation` 的落点钉到源码行号
-- [ ] **Day 3：`PROPAGATION_NESTED`（savepoint）**，和 `REQUIRES_NEW` 的差别，
-      以及 `MANDATORY` / `NEVER` 的报错原文
+- [x] **Day 3：`PROPAGATION_NESTED`（savepoint）**（2026-12-03）—— 八段实验 + 两块电表，
+      把「内层提交 = releaseSavepoint」「内层回滚 = rollback(savepoint)」钉到源码行号
 - [ ] **Day 4：`@Transactional` 打在类上 / 接口上 / 父类方法上**的三种读法
       （`AnnotationTransactionAttributeSource` 的查找顺序）
 - [ ] **Day 5：只读事务 `readOnly=true` 到底省了什么** + W07 封板（照 W05/W06 写成断言）
