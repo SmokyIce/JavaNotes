@@ -128,6 +128,7 @@ W01 原来的 7 天任务里，有性价比高低之分。重新排序如下：
 > | 2026-12-01 | **W07 Day 1 · 事务（`@Transactional` 怎么开）**（`w07-spring-transaction/` 从 `.gitkeep` 建工程；`lib/` 8 → **11 个 jar**：新增 `spring-tx` 333,512 B / `spring-jdbc` 428,714 B / `h2-2.2.224` 2,614,933 B，本机无 Maven 全部 curl） | `day1/TxBasics`（A `autocommit=true` 插一行不提交 → 旁观者立刻 **3** 行；B `autocommit=false` commit 前「自己 3 / 旁观者 2」；C `rollback` 同连接 3→2、旁观者始终 2；D 模板正常 `ask=1 begin=1 commit=1`；E `RuntimeException` → `rollback=1`；**F 受检异常 → 照样 `rollback=1`**，抛出 `UndeclaredThrowableException` 包着 `IOException`） + `day1/TxShapeRecheck`（**8 个形态，8/8 符合预期**，两套容器：默认 JDK / `proxyTargetClass=true`）：S0 对照 `1 1 0 1` 行 2 / S1 自调用 **`ask=0 begin=0`** 行 3 脏 / S2 方法不在接口 `getBean(实现类)` → `NoSuchBeanDefinition` + 绕真身 **0** 行 3 脏 / S3 `final` **0** 行 3 脏 / **S3a `final` 读注入字段 → `IllegalArgumentException: No DataSource specified`**（CGLIB 空壳）/ S3b CGLIB 对照 `1 1 0 1` / **S4 受检异常 `begin=1 commit=1` 行 3 脏** / S5 `rollbackFor=Exception` `commit=0 rollback=1` 行 2） + `day1/Propagation`（P1 `REQUIRED` `ask=2 begin=1` 同 `conn` 内层看到 3 行 → 库里 `[1,2]`；**P2 `REQUIRES_NEW` `begin=2 suspend=1 resume=1`** 换 `conn` 内层只看到 2 行 → 库里 `[1,2,22]`，时间线 `begin#1→suspend#1→begin#2→commit#1→resume#1→rollback#1`；**P3 内层炸+外层 catch → `UnexpectedRollbackException`**，两行全没） + `support/{Db,CountingTxManager,Trace}`（H2 `DB_CLOSE_DELAY=-1` + 旁观者新连接读法 + 事务管理器电表 + 毫秒时间线）；`day1-result.txt`（185 行，3 入口全 exit=0）+ `day1-spring-source.txt`（11 段源码，行号与输出对撞：`TransactionAspectSupport:670/684-689`、`DefaultTransactionAttribute:186`、`AbstractPlatformTransactionManager:427/467/839-845/867-873`、`TransactionTemplate:142/147`）；笔记 W07 Day 1 整节（7 小节）+ 踩坑 6 条 + 面试 10 条 + 参考要点 Q1~Q5；`Spring.md` 18 → **21 题**（Q19 受检异常为什么主动提交 / Q20 传播的本质是换连接 / Q21 final 跑在空壳上） |
 > | 2026-12-02 | **W07 Day 2 · 事务隔离（四级别 × 五现象）** | `day2/IsolationLevels`（**A 脏读**：H2 `setTransactionIsolation(1)` 读回还是 1、没有降级 → c2 读到 c1 未提交的 **999**，c1 回滚后自己变回 1000；RC 读不到；**B 不可重复读** RC `1000 → 555` / RR `1000 → 1000`；**C 幻读**（`WHERE balance >= 100` 的行数）RC `2 → 3 行` / RR `2 → 2 行`；**D 丢失更新** RC 写 1100 成功覆盖 555 / RR·SER 抛 `40001 Deadlock detected` 留 555；**E 写偏斜** 两行各 100、各扣 150，四个级别最终总额全为 **-100**；**F 矩阵** 5 现象 × 4 级别、20 格全由探针跑出）+ `day2/IsolationWiring`（A 模板设 RR：连接 `2 → 4 → 2`、线程变量 4；B 注解 `SERIALIZABLE`：连接 8、线程变量 8，事务后回 2；**C 内层写 SER 静默无效**，内层还是 2 且线程变量 `null`；D 打开 `validateExistingTransaction` 才抛 `IllegalTransactionStateException`，原文含 **`(unknown)`**；**E 连接上残留 RU、属性用默认级别 → 事务里外都是 1**）+ `day2/support/Iso`（按级别开连接 / 读数 / 按显示宽度对齐的 `pad()`）；`day2-result.txt`（**111 行**，2 入口全 exit=0）+ `day2-spring-source.txt`（8 段，行号取自 sources jar：`DataSourceUtils:208·216·246`、`DataSourceTransactionManager:279·383`、`AbstractPlatformTransactionManager:473-484·493·530-534·382`）；笔记 W07 Day 2 整节（7 小节）+ 踩坑 +7 → 13 条 + 面试 +8 → 18 条 + 参考要点 Q6/Q7；`Spring.md` 21 → **23 题**（Q22 四级别到底差在哪 / Q23 `isolation` 写了没生效的三种形态） |
 > | 2026-12-03 | **W07 Day 3 · 嵌套事务（savepoint）** | `day3/NestedTx`（**8 个 case + 两块电表**：S0 前置 `isNestedTransactionAllowed() = true`（抽象基类 `:120` false，`DataSourceTransactionManager:136` 打开）/ **S1 NESTED 内层炸 + 外层提交**：`begin=1 commit=1 rollback=0`，JDBC 层 `setSavepoint=1 rollback(sp)=1 release=1 commit=1`，库里 `[1,2,11,12]` / **S2 外层炸**：内层先 `release`，外层 `rollback()` 一路到底，库里 `[1,2]` / **S3 REQUIRES_NEW 同场景**：结果一样 `[1,2,11,12]`，但 `begin=2 suspend=1`、`conn#1` + `conn#2` / **S4 REQUIRED 同场景**：`UnexpectedRollbackException` + 全丢 / S5 无外层时 `NESTED` 就是普通事务 / **S6a `MANDATORY` 无外层** `ask=1 begin=0` + 原文 / **S6b `NEVER` 有外层** 拒绝但外层照常提交 / **S6c `NOT_SUPPORTED`** 不报错、`suspend=1`、`conn#2 autocommit=true`、46 当场落地（`commit` 计数 0）、外层回滚后库 `[1,2,46]` / **S7 关掉开关** 收 `NestedTransactionNotSupportedException` 原文，`setSavepoint=0`）+ `NestOuter` / `NestInner` + `support/SavepointMeter`（包 `DataSource`，动态代理数 JDBC 动作，给每条连接发 `conn#n` 编号）；`day3-result.txt`（177 行，1 入口 exit=0）+ `day3-spring-source.txt`（8 段源码：`AbstractPlatformTransactionManager:443/457/732/826/845`、`AbstractTransactionStatus:139`、`JdbcTransactionObjectSupport:149/153/172/176`、`ConnectionHolder:185-187`、`DataSourceTransactionManager:136`）；笔记 W07 Day 3 整节（8 小节）+ 踩坑 +4 → 17 条 + 面试 +5 → 23 条 + 参考要点 Q8/Q9；`Spring.md` 23 → **25 题**（Q24 `NESTED` 怎么实现怎么选 / Q25 四种「不干活」的传播） |
+> | 2026-12-04 | **W07 Day 4 · 注解写在哪一层才算数** | `day4/AttributeLookup`（**17 行查找规则，全带「预期 / 判定」**，喂 `(Method, targetClass)` 给 `AnnotationTransactionAttributeSource`，不碰容器不碰库）：A 方法 / B 类 / C 方法盖类（`ro=false` 赢类上的只读）/ D1 接口方法 / D2 实现方法（**同为 `REQUIRED`：第 2 步的 find 顺着接口找**）/ E 接口方法默认读写压过实现类类级只读（`ro=false`）/ F 接口只读 vs 实现方法 `REQUIRES_NEW` / G 继承 / H1 子类重写无注解（**`REQUIRED`，父类注解没失效**）/ H2 重写调 super / **I 类级注解写在子类 + 方法继承自无注解父类 → `null`** / I2 类级写在父类 → `REQUIRED` / J1~J3 protected·包级·private 全 `null` / K·L 换 `new AnnotationTransactionAttributeSource(false)` 后两个都 `REQUIRED`） + `day4/ProxyLookup`（**7 段运行时**，JDK / CGLIB 各一个配置，7/7 符合预期）：P1 `JDK begin=1` / P2 `CGLIB begin=1` / P3 **父类注解 + 子类重写 `begin=1`** / **P4 类级写在子类 + 方法继承 → 取出来的是真身、`begin=0`，库里 `[1,2,51]` 是 autocommit 落的** / P5 子类调 super 只有一次 `begin`、两行同事务 / P6 接口方法压过类级只读，`conn.readOnly=false` / P7 只读事务写一行成功 + 电表序列 `setReadOnly(true)→setAutoCommit(false)→setAutoCommit(true)→setReadOnly(false)`）+ `LookupCases`（靶子全做成嵌套类）+ `support/Attr`（属性压一行 + 按显示宽度 `pad`）+ `support/RoMeter`（包 DataSource 记账 JDBC 调用序列）；`day4-result.txt`（**233 行**，2 入口全 exit=0）+ `day4-spring-source.txt`（6 段：`AbstractFallbackTransactionAttributeSource:165-201·104·153`、`AnnotationTransactionAttributeSource:79-80·150-160·187`、`AnnotationsScanner:238-252·305-327·360-364`、`ClassUtils:1288-1305`、`DataSourceUtils:185-190·250-254`）；笔记 W07 Day 4 整节（7 小节）+ 踩坑 +5（现 21 条）+ 面试 +6（现 26 条）+ 参考要点 Q10；`Spring.md` 25 → **27 题**（Q26 注解写哪一层算数 / Q27 `readOnly` 能不能防写） |
 >
 > **W02 已封板（2026-11-03）**，六天全部完成。**W03 已封板（2026-11-11）**，四天全部完成。
 > **W04 已封板（2026-11-19）**，两天全部完成 —— 五个知识点全勾。
@@ -516,9 +517,30 @@ RR / SER 下抛 `40001` 并把事务标记成已回滚；所以真正的成本�
 顺带推翻了一条计划里的假设：**`nestedTransactionAllowed` 默认是开的**。抽象基类 `:120` 是 `false`，
 但 `DataSourceTransactionManager:136` 构造器里改成了 `true` —— 查默认值要看手上这个类，不是父类。
 
-下一个时间盒（60 分钟）：**W07 Day 4 · `@Transactional` 写在哪一层才算数** ——
-① 类上写 / 方法上写 / 两个都写，读出来的属性谁赢；② 接口方法上的注解，在 JDK 代理和 CGLIB 代理下有什么差别；
-③ 父类方法上的注解，子类重写之后还生不生效。
-> ⚠️ 先把 `AnnotationTransactionAttributeSource.computeTransactionAttribute` 读一遍，它有三段
-> （方法 → 目标类 → 接口/父类），顺序和 `allowPublicMethodsOnly` 这个开关都会影响结果。
+**W07 Day 4 已完成（2026-12-04）· 注解写在哪一层才算数**：`day4/AttributeLookup`（17 行查找规则）+
+`day4/ProxyLookup`（7 段运行时）+ `LookupCases` + `support/{Attr,RoMeter}`。产出 `day4-result.txt`（233 行）
++ `day4-spring-source.txt`（6 段源码）。
+
+四条核心结论：① **四步查找**是 `方法 → 方法的声明类 → 原方法 → 原方法的声明类`
+（`AbstractFallbackTransactionAttributeSource:165-201`），但**第 2 步的「找」会顺着重写链和接口往上爬**
+（`AnnotationsScanner:238-252` 的 `includeInterfaces=true`）—— 所以注解写在**接口方法上**、
+**父类方法上**都算数，**子类重写之后也不失效**；两条流传很广的说法（「必须写实现类上」「重写就失效」）
+在 5.3 上都被实测推翻（P1/P2/P3 的 `begin` 全是 1）。② **唯一会丢的组合**是「类级注解写在子类、
+方法继承自父类」—— 第 3 步问的是 `specificMethod.getDeclaringClass()`，子类那个注解从头到尾没被问过
+（I 段 `null` / I2 段 `REQUIRED`）；运行时对应 P4：**连代理都不造**，`begin=0`，数据 autocommit 当场落地。
+③ **非 public 一票否决**（`publicMethodsOnly` 默认 true，`:79-80`），且 5.3 **没有 setter**，
+只能换构造器；关掉之后属性源能查出来，但 private 方法代理照样拦不到。④ **`readOnly` 依库而定**：
+装电表记到序列 `setReadOnly(true) → setAutoCommit(false) → setAutoCommit(true) → setReadOnly(false)`，
+指令确实下发了（`DataSourceUtils:185-190` / 还原 `:250-254`），但 H2 2.2.224 既不记标记也不拦写
+—— 结论只对 H2 成立，换 MySQL 必须重测。
+
+过程里被自己抓回 5 处「断言先于实测」：17 行属性表第一版按「只看当前方法」写预期，D2/E/H1/H2 四处当场 NG
+（连源码都读过，还是读漏了 `includeInterfaces` 那个参数）；I 段和 P4 第一版共用了一个「方法上本来就有注解」
+的父类当底座，测的是别的变量；按接口取 Bean 时拿了同名不同参的接口（`pay` / `pay(int)`）。
+
+下一个时间盒（60 分钟）：**W07 Day 5 · 收尾封板** ——
+① 照 W05 `BoardCheck` / W06 43 条断言的样子，把 Day 1~Day 4 的口述结论写成断言（FAIL 即 exit=1）；
+② 七格知识点逐格对撞（尤其「注解写在哪一层」这条，别写成「必须写实现类上」）；
+③ `readOnly` 那条留一个明确的「待换 MySQL 复验」标记，不写成通用结论。
+> ⚠️ 断言里不许写会抖的值（`$ProxyN`、`$$<hash>`、时间戳、线程数、连接编号以外的自增值）。
 时间盒见 `00-plan/today.md`。

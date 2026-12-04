@@ -421,3 +421,28 @@
 - 本次坑（已进 MEMORY）：两块电表各用各的 `t0` 会造假顺序（`outer catch` 打到 `releaseSavepoint` 之前）→ 统一写 `Trace`；
   表格标签用中文必歪 → 改 ASCII；快照重生成后行数从 184 变 177，**六个文件里的数字要一起改**；
   `autocommit` 下没有 `commit()` 调用但数据已落地。
+
+## 2026-12-04（第二十五次执行 · W07 Day 4 注解查找）
+- 开工回归：清空 `out/` 全量重编 w07（17 文件 / 29 class，major 61）+ 跑 day1×3 / day2×2 / day3×1，
+  全 exit=0、行数 49/76/50/61/41/170 与 12-02、12-03 一致，**无中断代码**；`01-notes` 无 W07 未勾项，
+  `02-code` 只剩 `w08-` 起的 `.gitkeep` → 无遗留需补。
+- 推进 W07 Day 4：新建 `day4/{AttributeLookup,LookupCases,ProxyLookup}` + `day4/support/{Attr,RoMeter}`。
+  工程 22 文件 / 65 class。产出 `day4-result.txt`（233 行，17 行属性表 + 7 段运行时，全 OK）
+  + `day4-spring-source.txt`（6 段源码：`AbstractFallbackTransactionAttributeSource:165-201/104/153`、
+  `AnnotationTransactionAttributeSource:79-80/150-160/187`、`AnnotationsScanner:238-252/305-327/360-364`、
+  `ClassUtils:1288-1305`、`DataSourceUtils:185-190/250-254`）。
+- 四条结论：① 四步查找但第 2 步的 find 顺着重写链和接口往上爬（`includeInterfaces=true`）→
+  接口方法注解、父类方法注解都生效，**子类重写后父类注解不失效**（P1/P2/P3 `begin` 全 1），
+  两条流行说法被推翻；② 唯一会丢：类级注解写在子类 + 方法继承自无注解父类（I 段 null，
+  运行时 P4 **连代理都不造**、数据 autocommit 落地）；③ 非 public 一票否决且 5.3 无 setter；
+  ④ `readOnly` 电表序列证明指令下发了，但 H2 2.2.224 不记不拦 → 只对 H2 成立。
+- 同步：笔记 W07 Day 4 整节（7 小节）+ 踩坑 +5（现 21 条）+ 面试 +6（现 26 条）+ 参考要点 Q10 + 打卡、
+  README（§六 + 坑 15~18 + 目录 + 待办）、`Spring.md` 25 → **27 题**、`today.md`（12-04 + 下一时间盒 Day 5 封板）、
+  `MILESTONES.md`（进展行 + Day 4 段 + 下一时间盒）、`MEMORY.md`、`2026-12-04.md`。
+- 收工回归：清空重编 22 文件 / 65 class（major 61），8 个入口全 exit=0（49/50/76/61/41/170/142/81）。
+- 下次起点：**W07 Day 5 = 收尾封板**（照 `BoardCheck` 把四天结论写成断言；七格知识点逐格对撞；
+  `readOnly` 单独标「换 MySQL 待复验」）。
+- 本次自查抓回 4 处：① 17 行属性表第一版按「只看当前方法」写预期，5 行 NG（读源码漏了 `includeInterfaces`）；
+  ② I 段与 P4 第一版复用「方法上有注解」的父类当底座，测的是别的变量；③ 按接口取 Bean 拿了同名不同参的两个接口
+  （`pay` vs `pay(int)`）→ `NoSuchBeanDefinitionException`；④ 值列 `%-14s` 装不下 `REQUIRES_NEW/ro=false`。
+- 口径提醒：**「踩坑 N 条」这类计数要用命令数，别按增量推算**（本次写 22/29，实测 21/26，已改）。

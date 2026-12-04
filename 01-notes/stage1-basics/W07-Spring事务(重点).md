@@ -1,7 +1,7 @@
 # W07 · Spring 事务 ⭐ 重点周
 
 > **第一阶段 · 打基础（W01–W12）** ｜ 预计投入 ≈ 7 小时（每天 60 分钟）
-> 状态：🟨 进行中（Day 3 完成 12-03）　｜　开始日期：2026-12-01　｜　完成日期：____-__-__
+> 状态：🟨 进行中（Day 4 完成 12-04）　｜　开始日期：2026-12-01　｜　完成日期：____-__-__
 
 > 💡 重点链路：调用方 → Spring 代理 → 事务拦截器 → Service。这是非常值得重点投入的一周。
 
@@ -46,6 +46,12 @@
 >
 > **第七格 `代理拦截链路`**：W06 只证到「拦截器进没进」；这一周补上后半段 ——
 > 进去了之后滚不滚，由 `rollbackOn(ex)` 一个布尔值决定。两段合起来才是完整的链路。
+>
+> **第七格的下半段（Day 4 补）**：光有代理还不够，注解得被**读出来**才谈得上拦截。
+> 查找顺序是「方法 → 方法的声明类 → 原方法 → 原方法的声明类」四步，
+> 但第一/第二步里的「找」会顺着**重写链和接口**往上爬 ——
+> 所以注解写在接口方法上、父类方法上都算数，包括子类重写之后；
+> 唯一会丢的是「类级注解写在子类、方法继承自父类」。
 
 ## 二、核心问题（能用自己的话脱稿讲出来，才算学会）
 
@@ -87,13 +93,28 @@ Day 3（已完成 12-03）  NestedTx：S0 前置（开关默认值）/ S1 NESTED
                        + NestOuter / NestInner：四种组合，内层只换 propagation
                        + support/SavepointMeter：包一层 DataSource，数 JDBC 上的
                          setSavepoint / releaseSavepoint / rollback(Savepoint)
+
+Day 4（已完成 12-04）  AttributeLookup：不碰容器也不碰库，只喂 (Method, targetClass) 给属性源 ——
+                       A 方法 / B 类 / C 方法盖类 / D1 接口方法 / D2 实现方法 / E 接口压类级 /
+                       F 接口 vs 实现方法 / G 继承 / H1 重写 / H2 重写调 super /
+                       I 类级写在子类 / I2 类级写在父类 / J1~J3 三种非 public /
+                       K/L 换 AnnotationTransactionAttributeSource(false) 再查一遍，共 17 行
+                       ProxyLookup：放进真容器，JDK 与 CGLIB 各一个配置 ——
+                       P1 接口注解+JDK / P2 同实现类+CGLIB / P3 父类注解+子类重写 /
+                       P4 类级写在子类+方法继承 / P5 子类调 super / P6 类级只读 vs 接口方法 /
+                       P7 只读事务里写一行
+                       + LookupCases：所有靶子做成嵌套类，一个文件看全
+                       + support/Attr：属性压成一行 + 按显示宽度补空格的 pad()
+                       + support/RoMeter：包 DataSource，记账 setReadOnly / setAutoCommit 的调用序列
 ```
 
 **实测快照**：`day1-result.txt`（185 行，3 个入口全 exit=0，8/8 形态符合预期）
 　　　　　　`day2-result.txt`（111 行，2 个入口全 exit=0，矩阵 20 格全部由探针填出）
 　　　　　　`day3-result.txt`（177 行，8 个 case + 汇总表，两块电表写同一条时间线）
 **源码对照**：`day1-spring-source.txt`（11 段）、`day2-spring-source.txt`（8 段）、
-　　　　　　`day3-spring-source.txt`（8 段，保存点从打上到释放的整条链，行号全部与输出对撞）
+　　　　　　`day3-spring-source.txt`（8 段，保存点从打上到释放的整条链，行号全部与输出对撞）、
+　　　　　　`day4-spring-source.txt`（6 段，查找四步 / find 语义 / publicMethodsOnly / readOnly 落点）
+**Day 4 快照**：`day4-result.txt`（233 行，两个入口：17 行属性表 + 7 段运行时）
 
 ### Day 1 · 2026-12-01（周二）· 「事务到底由谁开，什么时候滚」
 
@@ -567,6 +588,139 @@ by default - specify 'nestedTransactionAllowed' property with value 'true'
 3. **外层注定要滚，内层想留痕** → 只有 `REQUIRES_NEW` 能做到，`NESTED` 一定白干。
 4. **不要用 `NOT_SUPPORTED` 去「临时绕开事务」**：它不报错，写进去的东西再也回不来。
 
+### Day 4 · 2026-12-04（周五）· 「注解写在哪一层才算数」
+
+| 时间 | 做什么 | 产出 |
+| -: | :--- | :--- |
+| 10 分钟 | 复述 Day 3：`NESTED` 三个动作 + 为什么不挂 rollback-only | 口头过 |
+| 15 分钟 | 不碰容器，只喂 (Method, targetClass) 给属性源，把 17 种摆法查一遍 | `day4/AttributeLookup` |
+| 15 分钟 | 放进真容器：JDK / CGLIB 两种代理各跑一遍 | `day4/ProxyLookup` |
+| 10 分钟 | 只读事务到底管不管写（顺手装第三块电表） | 同上 P7 |
+| 5 分钟 | 快照 + 笔记 + `today.md` 覆盖 | 三份文件 |
+
+#### 1. 先给结论：四步查找
+
+注解不是「一贴在方法上就生效」，它要先被**读出来**变成一份属性记录
+（传播行为、只读、隔离级别、超时、回滚规则），才有后面的事务拦截器。
+读这件事只在一个方法里发生：`AbstractFallbackTransactionAttributeSource.computeTransactionAttribute`（`:165-201`）。
+
+```text
+第 0 步  allowPublicMethodsOnly() && !Modifier.isPublic(...)  ->  直接返回 null
+第 1 步  specificMethod = AopUtils.getMostSpecificMethod(method, targetClass)
+第 2 步  找 specificMethod 上的注解            ->  命中就返回
+第 3 步  找 specificMethod 的声明类上的注解    ->  命中就返回
+第 4 步  仅当 specificMethod != method：再找原方法、原方法的声明类
+```
+
+一句话记住：**先看方法、再看方法所在的类；方法优先，类兜底。**
+
+两份属性撞在一起时谁赢，实测是这样的：
+
+| 摆法 | 读出来的 | 谁赢 |
+| :--- | :--- | :--- |
+| 类上写只读、方法上写默认（C 段） | `REQUIRED / ro=false` | 方法赢，类上的只读被盖掉 |
+| 接口方法写默认、实现类类级写只读（E 段） | `REQUIRED / ro=false` | **接口方法**赢，实现类的类级没机会 |
+
+#### 2. 「找方法」不是「看这个方法」，是「往上爬」
+
+这是今天最大的意外。我一开始按「第 2 步只看传进来的这个方法」写预期，
+17 行里当场 NG 了 5 行 —— 因为 `findTransactionAttribute(method)` 用的是 Spring 的 find 语义：
+
+```text
+AnnotationsScanner:238-252   processMethod 的 TYPE_HIERARCHY 分支
+        -> processMethodHierarchy(..., includeInterfaces = true)
+AnnotationsScanner:305-327   先把当前方法查一遍，再顺着实现的接口、再顺着父类，逐层找
+```
+
+所以只要「重写链」或「接口」上有注解，就一定能找到。落到实际就是两句话，都跟流传的说法相反：
+
+1. **注解写在接口方法上，一样生效。** JDK 代理和 CGLIB 代理都能读到 ——
+   P1（JDK）和 P2（CGLIB）对同一个实现类，`begin` 都是 1。
+   那句「`@Transactional` 必须写在实现类上」，在 Spring 5.3 上不成立。
+   （建议仍然写实现类，但理由是**可读性**和「换实现时不容易漏」，不是「不生效」。）
+2. **子类重写父类方法后，父类方法上的注解没失效。** 实测 P3：`begin=1`。
+   顺带一个观察：第 4 步那个「回退到原方法」的兜底**几乎用不上**。
+   JDK 代理传进来的是接口方法（`specificMethod != method`），看着像要靠第 4 步，
+   其实第 2 步的 find 已经顺着接口找到了（D1 实测）。四步里真正干活的是前两步。
+
+#### 3. 唯一会丢的组合：类级注解写在子类，方法却继承自父类
+
+第 3 步问的是 `specificMethod.getDeclaringClass()` —— **这个方法声明在哪个类**，不是「Bean 是哪个类」。
+所以有这么一种写法会彻底失效：
+
+```text
+@Transactional
+class Child extends PlainBase { }        // 类级注解写在子类
+class PlainBase { public void pay(){} }  // 方法声明在父类，父类一个注解都没有
+
+查 (PlainBase#pay, Child.class)  ->  null       （I 段）
+```
+
+对照 I2 段：类级注解写在**父类**、方法也在父类里 → `REQUIRED`。
+差别只在于「注解所在的那个类」是不是「方法声明的那个类」。
+
+这条在业务里很容易踩：父类里放公共方法、子类上加个 `@Transactional` 想统一管起来 —— 白写。
+
+#### 4. 非 public 一票否决，而且这个开关没有 setter
+
+`publicMethodsOnly` 默认是 `true`（`AnnotationTransactionAttributeSource:79-80`），
+所以 protected / 包级私有 / private 三种方法上的注解，查出来全是 `null`（J1~J3）。
+换成 `new AnnotationTransactionAttributeSource(false)` 之后能查出来了（K / L），
+但要注意两件事：
+
+1. **5.3 这个类没有 `setPublicMethodsOnly`**（grep 全类 0 命中），只能走构造器。
+   而注解驱动下那个属性源是 `ProxyTransactionManagementConfiguration` 自己 new 的，
+   想改就得自己声明 `TransactionInterceptor` + `TransactionAttributeSource`，业务里没人这么干。
+   **所以实际上「protected 方法上的 `@Transactional`」就是废的。**
+2. **查得出来 ≠ 拦得到**：private 方法 CGLIB 也拦不到（W06 Day 2 实测），
+   属性源给了你一份属性，代理那边照样不会调你。
+
+#### 5. 运行时：属性读不出来，连代理都不造
+
+P4 是今天最值得记住的一格：类级注解写在子类、方法继承自无注解的父类。
+容器里取出来的 Bean **不是代理，是真身**，`begin=0`，库里那行是 autocommit 当场落地的。
+
+也就是说「事务没生效」至少有两种完全不同的样子，在业务日志里长得一模一样：
+
+| 形态 | 代理 | `begin` |
+| :--- | :--- | :--- |
+| 属性没读出来 | **压根没代理** | 0 |
+| 代理有了、但调用没穿过去（自调用 / final） | 有 | 0（`ask=0`） |
+| 进去了、异常类型不认 | 有 | 1（然后 commit） |
+
+排查时先看「Bean 是不是代理」，比看日志快得多。
+
+P5 顺手补了 Day 1 的半个结论：父类方法上的注解会让**子类方法**也被代理（`begin=1`），
+但方法体里那句 `super.pay()` 是直接调真身、不走代理，**不会再有第二次 `begin`** ——
+两行数据落在同一个事务里，一起提交或一起回滚。
+
+#### 6. 只读那条路：指令发了，H2 不认
+
+`@Transactional(readOnly = true)` 之后，方法里读 `conn.isReadOnly()` 得到 `false`。
+这有两种可能：Spring 没下发，或者下发了但驱动不认。光看返回值分不出来，
+所以给连接再包一层电表 `RoMeter`，把调用序列记下来：
+
+```text
+setReadOnly(true) -> setAutoCommit(false) -> setAutoCommit(true) -> setReadOnly(false)
+```
+
+第一项说明 **Spring 确实下发了**（`DataSourceUtils:185-190`），最后一项是收尾还原（`:250-254`）。
+但方法体里读回来还是 `false`，插一行也照样成功。单独验一条裸连接：
+`setReadOnly(true)` 不抛异常、`isReadOnly()` 仍为 false、建表插入照样过 ——
+**H2 2.2.224 把 readOnly 当摆设。**
+
+⚠️ 这条结论**不能搬到 MySQL**。MySQL 的只读事务是真会拒绝写的，换库必须重测。
+这一周凡是写 `readOnly` 的地方，都只写「H2 上实测无效」。
+
+#### 7. 线上怎么用（结论口径）
+
+1. **注解写实现类**（不是必须，是可读性）；写接口方法上也能生效，但看代码的人得多跳一层。
+2. **别指望「在子类类上加 @Transactional 管住父类的公共方法」** —— 这个组合一定失效，
+   要么把注解挪到父类，要么在子类里重写一遍方法。
+3. **非 public 方法上的注解直接删掉**，它不会被执行，只会误导后来的人。
+4. **`readOnly = true` 当优化提示用，不要当权限用**；真要防写，靠数据库账号权限。
+5. **排查「事务没生效」，先确认三件事**：Bean 是不是代理 → 方法是不是 public → 异常类型认不认。
+
 ## 四、踩坑与 Bug 复盘
 
 | 现象 | 原因 | 排查过程 | 解决 | 底层原理 |
@@ -587,6 +741,11 @@ by default - specify 'nestedTransactionAllowed' property with value 'true'
 | 计划里「`nestedTransactionAllowed` 默认 false」被实测推翻 | 默认值在子类里被改过：抽象基类 `false`（:120），`DataSourceTransactionManager` 构造器里 `true`（:136） | 开工先打印 `isNestedTransactionAllowed()`，得到 `true` | 以实测 + 源码行号为准，把「默认关」改成「JDBC 管理器默认开」 | 查默认值要看手上这个类，不是它的父类 |
 | S6c 的 `commit` 计数是 0，库里却有 46 | `NOT_SUPPORTED` 用的是 autocommit 连接，每条语句自己就是一个事务，不会有显式 `commit()` 调用 | 一开始以为「没提交怎么会有数据」 | 把「有没有 `commit()`」和「数据有没有落地」分开看 | 判断「写没写进去」只能查库；`commit` 次数只说明「有没有显式提交动作」 |
 | 40001 的报错写的是 `Deadlock detected` | H2 把「并发写冲突」也归到这一族错误码里 | 只看到这一句会以为是死锁 | 以错误码 `40001` + 「事务已被回滚」为准，别照着字面翻译 | 报错文案是给人看的，错误码才是给程序看的；两边不一致时信错误码 |
+| 17 行属性表里 5 行 NG（D2 / E / H1 / H2 / I） | 把 `findTransactionAttribute(method)` 当成「只看当前方法」 | 每行都带「预期 / 判定」，NG 当场暴露 | 回去读 `AnnotationsScanner:238-252`，才发现 `includeInterfaces=true` | find 语义对方法就是「本方法 + 重写链 + 接口」，不是单点查找 |
+| I 段和 P4 第一版都读出 `REQUIRED`，看着像「类级注解生效了」 | 拿来当底座的那个 `Base`，方法上本来就有注解，测的是别的变量 | 对着输出里 `method` 那一列，发现声明类是 `Base` | 另造一个「类上没有、方法上也没有」的 `PlainBase` 当底座 | 造对照组，底座必须真的干净；否则测出来的差异归不到你想验的那个原因上 |
+| 按接口取 Bean 报 `NoSuchBeanDefinitionException` | 拿 `IfaceApi`（`pay(int)`）去取实现了 `Api`（`pay()`）的 Bean，两个接口不是同一个 | 打印 `getBeanNamesForType(IfaceApi)` 得到空数组 | 改成按 `Api.class` 取，调 `pay()` | 代理按「实现的接口列表」匹配类型；同名不同参的两个接口，在类型系统里毫无关系 |
+| 汇总表 F 行把后面的列挤歪一格 | 结果列按 `%-14s` 补空格，`REQUIRES_NEW/ro=false` 有 21 个字符，超长不截断 | F 行「传进去的 method」整体右移 | 结果列加宽到 24，说明列改用 `Attr.pad` 按显示宽度补 | `%` 补空按字符数算：中文占两格、超长值会把整列推走。**值列也要留够宽度** |
+| `readOnly` 方法里读回 `isReadOnly()=false` | H2 2.2.224 把 `setReadOnly` 当空操作：不抛异常、不记标记、也不拦写 | 装 `RoMeter` 记调用序列，再拿一条裸连接单独试 | 结论限定为「H2 上实测无效」，换库重测 | 「指令有没有下发」和「数据库认不认」是两件事，只看返回值分不出来 |
 
 ## 五、面试会怎么问
 
@@ -629,6 +788,18 @@ by default - specify 'nestedTransactionAllowed' property with value 'true'
   代价方面 `REQUIRES_NEW` 多 `begin` 一次、多一条连接、多一次挂起恢复；`NESTED` 只多一个保存点。
 - `NOT_SUPPORTED` 有什么坑？—— 它**不报错**，只是挂起外层、用 autocommit 连接跑，
   所以内层写的东西当场落地，外层回滚带不走。要「拒绝事务」用 `NEVER` 更安全，至少它会吵。
+- `@Transactional` 写在接口方法上算数吗？—— 算。第 2 步的 find 语义会顺着接口往上找，
+  JDK 代理和 CGLIB 代理都读得到（实测 `begin` 都是 1）。团队规范仍建议写实现类，但那是可读性问题，不是生效问题。
+- 父类方法上有 `@Transactional`，子类重写之后还有事务吗？—— 有。实测 `begin=1`，
+  属性是顺重写链捞上来的。和「重写就失效」的流行说法相反。
+- 那什么写法会真的失效？—— **类级注解写在子类、方法却是从父类继承的**。
+  第 3 步问的是 `specificMethod.getDeclaringClass()`，也就是「方法声明在哪个类」。
+- protected 方法上写 `@Transactional` 有用吗？—— 没用。`publicMethodsOnly` 默认 true，
+  而且 5.3 这个类没有 setter；就算关掉开关，private 方法 CGLIB 也拦不到（W06 实测）。
+- `readOnly = true` 能防住写吗？—— Spring 只负责把 `setReadOnly(true)` 下发到连接，
+  拦不拦看数据库。H2 2.2.224 完全不拦，MySQL 会拦，**换库必须重测**。
+- 事务属性的缓存键是什么？—— 方法 + 目标类（`MethodClassKey`）。少一个就会串味，
+  因为同一个接口方法配不同实现类，读出来的属性可能是不同的。
 
 ## 六、一句话总结
 
@@ -643,6 +814,7 @@ by default - specify 'nestedTransactionAllowed' property with value 'true'
 | 12-01 | 二 | 事务最小闭环 / 8 个失效形态 / REQUIRED vs REQUIRES_NEW | 65 min | `w07/day1/` 10 文件 + `day1-result.txt`(185 行) + 源码对照 11 段 | ✅ |
 | 12-02 | 三 | 隔离级别实测（脏读 / 不可重复读 / 幻读 / 丢失更新 / 写偏斜）+ `isolation` 的落点 | 68 min | `w07/day2/` 3 文件 + `day2-result.txt`(111 行) + 源码对照 8 段 | ✅ |
 | 12-03 | 四 | 嵌套事务 `NESTED`（savepoint）+ `MANDATORY`/`NEVER`/`NOT_SUPPORTED` 实测 | 62 min | `w07/day3/` 4 文件 + `day3-result.txt`(177 行) + 源码对照 8 段 | ✅ |
+| 12-04 | 五 | 注解查找顺序（17 种摆法）+ 两种代理的运行时对照 + `readOnly` 的落点 | 63 min | `w07/day4/` 5 文件 + `day4-result.txt`(233 行) + 源码对照 6 段 | ✅ |
 |  | 三 |  |  |  |  |
 |  | 四 |  |  |  |  |
 |  | 五 |  |  |  |  |
@@ -740,3 +912,25 @@ S3 是 `begin=2 suspend=1`、`conn#1` + `conn#2`。
 选型口径：**要独立提交选 `REQUIRES_NEW`，只是局部失败不影响主流程选 `NESTED`。**
 另外一个必须知道的限制：**外层自己也要滚的时候，`NESTED` 一定白干**（S2，内层先释放保存点，
 外层 `rollback()` 一路到底）。
+
+**Q10 · `@Transactional` 写在哪一层才算数？**
+
+四步查找（`AbstractFallbackTransactionAttributeSource:165-201`）：
+`allowPublicMethodsOnly` 一票否决 → 具体方法 → 具体方法的声明类 → （仅当具体方法 ≠ 原方法时）原方法 → 原方法的声明类。
+
+但真正决定结果的不是这四步的顺序，而是**第 2 步那个「找」是往上爬的**：
+`findTransactionAttribute(method)` 走的是 Spring 的 find 语义
+（`AnnotationsScanner:238-252` → `processMethodHierarchy(..., includeInterfaces=true)`），
+会顺着「重写的父类方法」和「实现的接口方法」逐层找。所以：
+
+- **接口方法上的注解生效**（JDK / CGLIB 都读得到，P1 / P2 都是 `begin=1`）；
+- **父类方法上的注解，子类重写后也生效**（P3 的 `begin=1`）；
+- **唯一会丢的**是「类级注解写在子类、方法继承自父类」——第 3 步问的是
+  `specificMethod.getDeclaringClass()`，方法声明在父类，就只问父类（I 段 `null`，I2 段 `REQUIRED`）。
+
+两条实测的补充：
+
+1. **非 public 一票否决**，且 `publicMethodsOnly` 在 5.3 没有 setter，只能换构造器；
+   就算关了，private 方法代理也拦不到。「查得出来」和「拦得到」是两层事。
+2. **属性读不出来时，连代理都不会造**（P4 取出来的是真身，`begin=0`）。
+   所以排查「事务没生效」先看 Bean 是不是代理，再看方法是不是 public，最后才看异常类型。

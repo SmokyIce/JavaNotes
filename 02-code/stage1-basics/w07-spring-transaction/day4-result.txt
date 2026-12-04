@@ -1,0 +1,233 @@
+# W07 Day 4 · 快照（2026-12-04）
+# 环境：JDK 17.0.12 / Spring 5.3.39 / H2 2.2.224 / 无 Maven，纯 javac
+# 编译：export PATH 固定 17 后 rm -rf out && javac -encoding UTF-8 -cp "lib/*"（22 文件 / 65 class，major 61）
+# 运行：java -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8（不加第二个参数，重定向会写成 GBK）
+# 说明：两个入口分成两段 —— 先只看查找规则（AttributeLookup），再放进真容器（ProxyLookup）。
+#      「预期」是跑之前先写下的，NG 就是推断被推翻，不改成事后诸葛。
+
+AttributeLookup · @Transactional 写在哪一层才算数
+只有查找规则，没有容器、没有代理、没有数据库
+
+======== 一、先看四步查找顺序（AbstractFallbackTransactionAttributeSource:165-201）========
+  第 0 步  allowPublicMethodsOnly() && !public  ->  直接 null（非 public 方法一票否决）
+  第 1 步  specificMethod = AopUtils.getMostSpecificMethod(method, targetClass)
+  第 2 步  找 specificMethod 上的注解          ->  命中就返回
+  第 3 步  找 specificMethod 的声明类上的注解  ->  命中就返回
+  第 4 步  仅当 specificMethod != method：再找原方法、原方法的声明类
+  两个容易看漏的地方：
+    ① 第 2 步的「找」是 find 语义，会顺着重写链和接口往上找，不是只看当前方法；
+    ② 第 3 步问的是「方法声明在哪个类」，不是「Bean 是哪个类」。
+
+属性源 = AnnotationTransactionAttributeSource（无参构造 -> publicMethodsOnly=true，源码 :79-80）
+
+======== 二、一组：方法 vs 类 ========
+--- A 只有方法上有注解 ---
+    method      = MethodOnly#pay(public)
+    targetClass = MethodOnly
+    查出来      = REQUIRED  ro=false  rollback=默认(RuntimeException|Error)
+    预期        = REQUIRED/ro=false   OK
+--- B 只有类上有注解 ---
+    method      = ClassOnly#pay(public)
+    targetClass = ClassOnly
+    查出来      = REQUIRED  ro=false  rollback=默认(RuntimeException|Error)
+    预期        = REQUIRED/ro=false   OK
+--- C 类上写只读 + 方法上写默认 ---
+    method      = ClassReadOnly#pay(public)
+    targetClass = ClassReadOnly
+    查出来      = REQUIRED  ro=false  rollback=默认(RuntimeException|Error)
+    预期        = REQUIRED/ro=false   OK
+
+======== 三、二组：接口 vs 实现（同一个靶子，只换传进来的 Method）========
+  JDK 代理拦截到的 method 是接口方法；CGLIB 拦截到的是实现方法。
+--- D1 method=接口方法，target=实现类 ---
+    method      = Api#pay(public abstract)
+    targetClass = ImplNoAnno
+    查出来      = REQUIRED  ro=false  rollback=默认(RuntimeException|Error)
+    预期        = REQUIRED/ro=false   OK
+--- D2 method=实现方法（CGLIB 传的就是它） ---
+    method      = ImplNoAnno#pay(public)
+    targetClass = ImplNoAnno
+    查出来      = REQUIRED  ro=false  rollback=默认(RuntimeException|Error)
+    预期        = REQUIRED/ro=false   OK
+--- E 接口方法读写 vs 实现类类级只读，谁赢 ---
+    method      = Api#pay(public abstract)
+    targetClass = ImplClassReadOnly
+    查出来      = REQUIRED  ro=false  rollback=默认(RuntimeException|Error)
+    预期        = REQUIRED/ro=false   OK
+--- F 接口方法只读 vs 实现方法 REQUIRES_NEW ---
+    method      = Api2#pay(public abstract)
+    targetClass = ImplOverridesAttr
+    查出来      = REQUIRES_NEW  ro=false  rollback=默认(RuntimeException|Error)
+    预期        = REQUIRES_NEW/ro=false   OK
+
+======== 四、三组：父类 vs 子类 ========
+--- G 父类方法有注解，子类不重写 ---
+    method      = Base#pay(public)
+    targetClass = ChildInherits
+    查出来      = REQUIRED  ro=false  rollback=默认(RuntimeException|Error)
+    预期        = REQUIRED/ro=false   OK
+--- H1 子类重写、自己不带注解（父类方法有注解） ---
+    method      = ChildOverrides#pay(public)
+    targetClass = ChildOverrides
+    查出来      = REQUIRED  ro=false  rollback=默认(RuntimeException|Error)
+    预期        = REQUIRED/ro=false   OK
+--- H2 子类重写并调 super（父类方法有注解） ---
+    method      = ChildOverridesCallsSuper#pay(public)
+    targetClass = ChildOverridesCallsSuper
+    查出来      = REQUIRED  ro=false  rollback=默认(RuntimeException|Error)
+    预期        = REQUIRED/ro=false   OK
+--- I 类级注解写在子类，方法继承自「无注解」的父类 ---
+    method      = PlainBase#pay(public)
+    targetClass = ChildClassAnnotated
+    查出来      = null   <- 压根没读出事务属性
+    预期        = null   OK
+--- I2 类级注解写在父类，方法也在父类里 ---
+    method      = ClassAnnotatedBase#pay(public)
+    targetClass = ChildInheritsClassAnnotated
+    查出来      = REQUIRED  ro=false  rollback=默认(RuntimeException|Error)
+    预期        = REQUIRED/ro=false   OK
+
+======== 五、四组：可见性（publicMethodsOnly 这道闸）========
+--- J1 protected 方法 ---
+    method      = Guarded#pay(protected)
+    targetClass = Guarded
+    查出来      = null   <- 压根没读出事务属性
+    预期        = null   OK
+--- J2 包级私有方法 ---
+    method      = Guarded#packagePay()
+    targetClass = Guarded
+    查出来      = null   <- 压根没读出事务属性
+    预期        = null   OK
+--- J3 private 方法 ---
+    method      = Guarded#privatePay(private)
+    targetClass = Guarded
+    查出来      = null   <- 压根没读出事务属性
+    预期        = null   OK
+
+  换成 new AnnotationTransactionAttributeSource(false) —— 5.3 没有 setter，只能从构造器进
+--- K 关掉闸门后，再查 protected ---
+    method      = Guarded#pay(protected)
+    targetClass = Guarded
+    查出来      = REQUIRED  ro=false  rollback=默认(RuntimeException|Error)
+    预期        = REQUIRED/ro=false   OK
+--- L 关掉闸门后，再查 private（查得到 ≠ 拦得到） ---
+    method      = Guarded#privatePay(private)
+    targetClass = Guarded
+    查出来      = REQUIRED  ro=false  rollback=默认(RuntimeException|Error)
+    预期        = REQUIRED/ro=false   OK
+
+======== 六、汇总 ========
+#   结果                       传进去的 method                                targetClass                    注解摆在哪                                    判定
+----------------------------------------------------------------------------------------------------------------------------------------------------
+A   REQUIRED/ro=false        MethodOnly#pay(public)                     MethodOnly                     只有方法上有注解                                 OK
+B   REQUIRED/ro=false        ClassOnly#pay(public)                      ClassOnly                      只有类上有注解                                  OK
+C   REQUIRED/ro=false        ClassReadOnly#pay(public)                  ClassReadOnly                  类上写只读 + 方法上写默认                           OK
+D1  REQUIRED/ro=false        Api#pay(public abstract)                   ImplNoAnno                     method=接口方法，target=实现类                   OK
+D2  REQUIRED/ro=false        ImplNoAnno#pay(public)                     ImplNoAnno                     method=实现方法（CGLIB 传的就是它）                 OK
+E   REQUIRED/ro=false        Api#pay(public abstract)                   ImplClassReadOnly              接口方法读写 vs 实现类类级只读，谁赢                     OK
+F   REQUIRES_NEW/ro=false    Api2#pay(public abstract)                  ImplOverridesAttr              接口方法只读 vs 实现方法 REQUIRES_NEW              OK
+G   REQUIRED/ro=false        Base#pay(public)                           ChildInherits                  父类方法有注解，子类不重写                            OK
+H1  REQUIRED/ro=false        ChildOverrides#pay(public)                 ChildOverrides                 子类重写、自己不带注解（父类方法有注解）                     OK
+H2  REQUIRED/ro=false        ChildOverridesCallsSuper#pay(public)       ChildOverridesCallsSuper       子类重写并调 super（父类方法有注解）                    OK
+I   null                     PlainBase#pay(public)                      ChildClassAnnotated            类级注解写在子类，方法继承自「无注解」的父类                   OK
+I2  REQUIRED/ro=false        ClassAnnotatedBase#pay(public)             ChildInheritsClassAnnotated    类级注解写在父类，方法也在父类里                         OK
+J1  null                     Guarded#pay(protected)                     Guarded                        protected 方法                             OK
+J2  null                     Guarded#packagePay()                       Guarded                        包级私有方法                                   OK
+J3  null                     Guarded#privatePay(private)                Guarded                        private 方法                               OK
+K   REQUIRED/ro=false        Guarded#pay(protected)                     Guarded                        关掉闸门后，再查 protected                       OK
+L   REQUIRED/ro=false        Guarded#privatePay(private)                Guarded                        关掉闸门后，再查 private（查得到 ≠ 拦得到）              OK
+----------------------------------------------------------------------------------------------------------------------------------------------------
+「结果」只取两件事：传播行为 / 是否只读。null = 这一步什么都没读出来，等于没有事务。
+
+结论：17 行全部与源码推断一致。
+
+======== 七、这张表想说的四句话 ========
+  1. 方法上的注解比类上的强：C 段类上只读、方法上默认，读出来就是方法那套。
+  2. 注解写在接口方法上也算数：D1 / D2 结果一样，JDK 代理和 CGLIB 代理都能读到。
+     所以「必须写在实现类上」这个说法，在 5.3 上不成立 —— 但见 ProxyLookup 的 P1/P2。
+  3. 父类方法上的注解，子类重写之后照样算数：H1 / H2 都是 REQUIRED（find 会往重写链上找）。
+  4. 唯一真的会丢的是「类级注解写在子类、方法却继承自父类」：I 段读出 null，I2 段才 REQUIRED。
+
+######################## 下面这一段有容器、有代理、有数据库 ########################
+
+ProxyLookup · 属性读出来之后，代理到底有没有开事务
+H2 2.2.224 + 真 DataSourceTransactionManager（电表数 doBegin / doCommit）
+
+======== P1 JDK：接口方法有注解，实现类没有 ========
+  要注册的 Bean = IfaceImpl，取出来的是 JDK
+   +504.177 ms  IfaceImpl.pay(51) 执行，autoCommit=false
+  ask=1 begin=1 commit=1 rollback=0 suspend=0 resume=0
+  调用方拿到 = 无（正常返回）
+  库里剩下的 id = [1, 2, 51]
+  预期 begin=1，实际 begin=1   OK
+
+======== P2 CGLIB：同一个实现类 ========
+  要注册的 Bean = IfaceImpl，取出来的是 CGLIB
+    +61.229 ms  IfaceImpl.pay(51) 执行，autoCommit=false
+  ask=1 begin=1 commit=1 rollback=0 suspend=0 resume=0
+  调用方拿到 = 无（正常返回）
+  库里剩下的 id = [1, 2, 51]
+  预期 begin=1，实际 begin=1   OK
+
+======== P3 CGLIB：父类方法有注解，子类重写无注解 ========
+  要注册的 Bean = PayChildOverrides，取出来的是 CGLIB
+    +45.596 ms  PayChildOverrides.pay(51) 执行 —— 自己没写注解
+  ask=1 begin=1 commit=1 rollback=0 suspend=0 resume=0
+  调用方拿到 = 无（正常返回）
+  库里剩下的 id = [1, 2, 51]
+  预期 begin=1，实际 begin=1   OK
+
+======== P4 CGLIB：类级注解写在子类，方法继承自无注解的父类 ========
+  要注册的 Bean = PayChildClassAnnotatedPlain，取出来的是 无代理
+    +49.746 ms  PayPlainBase.pay(51) 执行，autoCommit=true
+  ask=0 begin=0 commit=0 rollback=0 suspend=0 resume=0
+  调用方拿到 = 无（正常返回）
+  库里剩下的 id = [1, 2, 51]
+  预期 begin=0，实际 begin=0   OK
+
+======== P5 CGLIB：子类重写并调 super（父类方法有注解） ========
+  要注册的 Bean = PayChildCallsSuper，取出来的是 CGLIB
+    +64.012 ms  PayChildCallsSuper.pay(51) 先自己插一行，再 super.pay()
+    +65.323 ms  PayBase.pay(51) 执行，autoCommit=false
+  ask=1 begin=1 commit=1 rollback=0 suspend=0 resume=0
+  调用方拿到 = 无（正常返回）
+  库里剩下的 id = [1, 2, 51, 951]
+  预期 begin=1，实际 begin=1   OK
+
+======== P6 JDK：实现类类级只读 vs 接口方法读写 ========
+  要注册的 Bean = ImplClassReadOnly，取出来的是 JDK
+    +48.566 ms  ImplClassReadOnly.pay 执行，conn.readOnly=false
+  ask=1 begin=1 commit=1 rollback=0 suspend=0 resume=0
+  调用方拿到 = 无（正常返回）
+  库里剩下的 id = [1, 2, 51]
+  预期 begin=1，实际 begin=1   OK
+
+======== P7 CGLIB：只读事务里写一行 ========
+  要注册的 Bean = ReadOnlyWriter，取出来的是 CGLIB
+    +64.192 ms  readOnly 方法内 conn.isReadOnly() = false，autoCommit=false
+    +66.606 ms  readOnly 事务里插入 id=51 成功（数据库没有拦）
+  ask=1 begin=1 commit=1 rollback=0 suspend=0 resume=0
+  调用方拿到 = 无（正常返回）
+  库里剩下的 id = [1, 2, 51]
+  JDBC 层：setReadOnly=2 setAutoCommit=2  序列=[setReadOnly(true), setAutoCommit(false), setAutoCommit(true), setReadOnly(false)]
+  预期 begin=1，实际 begin=1   OK
+
+======== 九、汇总 ========
+#    代理类型         begin  commit 库里 id          是否符合预期           判定    场景
+------------------------------------------------------------------------------------------------------------------------------------------------------
+P1   JDK              1       1 [1, 2, 51]     符合               OK    JDK：接口方法有注解，实现类没有
+P2   CGLIB            1       1 [1, 2, 51]     符合               OK    CGLIB：同一个实现类
+P3   CGLIB            1       1 [1, 2, 51]     符合               OK    CGLIB：父类方法有注解，子类重写无注解
+P4   无代理              0       0 [1, 2, 51]     符合               OK    CGLIB：类级注解写在子类，方法继承自无注解的父类
+P5   CGLIB            1       1 [1, 2, 51, 951] 符合               OK    CGLIB：子类重写并调 super（父类方法有注解）
+P6   JDK              1       1 [1, 2, 51]     符合               OK    JDK：实现类类级只读 vs 接口方法读写
+P7   CGLIB            1       1 [1, 2, 51]     符合               OK    CGLIB：只读事务里写一行
+------------------------------------------------------------------------------------------------------------------------------------------------------
+「无代理」这一格是证据：属性一条都没读出来时，后处理器连代理都不会造。
+
+结论：7 段全部符合预期。
+
+======== 八、运行时这一层补的三句话 ========
+  1. 「@Transactional 必须写在实现类上」在 5.3 上不成立：P1 / P2 都开出了事务。
+  2. 「子类重写后父类的注解就失效」也不成立：P3 的 begin=1，属性是顺重写链捞上来的。
+  3. 真正失效的是「类级注解写在子类 + 方法继承自父类」：P4 连代理都没造，库里那行是 autocommit 当场落的。

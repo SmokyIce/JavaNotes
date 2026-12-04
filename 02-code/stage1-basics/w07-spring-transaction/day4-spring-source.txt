@@ -1,0 +1,240 @@
+# W07 Day 4 · 源码对照（2026-12-04）
+# jar：spring-tx-5.3.39-sources.jar（348,633 B）+ spring-jdbc-5.3.39-sources.jar（431,850 B）
+#      + spring-core-5.3.39-sources.jar（1,455,606 B，getMostSpecificMethod 和注解扫描都在这儿）
+#      行号就是 sources jar 里的原文行号，可直接用 IDE 跳。
+# 读法：每一段先给「输出里看到的现象」，再给「源码里对应的那几行」，最后一句说明为什么。
+
+=============== 1. 四步查找：全都在这一个方法里 ===============
+# 输出 A~L 全部由这一个方法决定。
+# 只看这一页就能解释：为什么注解写方法上比写类上强、为什么非 public 一票否决、
+# 为什么「类级注解写在子类」会失效。
+AbstractFallbackTransactionAttributeSource.java
+ 165  	protected TransactionAttribute computeTransactionAttribute(Method method, @Nullable Class<?> targetClass) {
+ 166  		// Don't allow non-public methods, as configured.
+ 167  		if (allowPublicMethodsOnly() && !Modifier.isPublic(method.getModifiers())) {
+ 168  			return null;
+ 169  		}
+ 170
+ 171  		// The method may be on an interface, but we need attributes from the target class.
+ 172  		// If the target class is null, the method will be unchanged.
+ 173  		Method specificMethod = AopUtils.getMostSpecificMethod(method, targetClass);
+ 174
+ 175  		// First try is the method in the target class.
+ 176  		TransactionAttribute txAttr = findTransactionAttribute(specificMethod);
+ 177  		if (txAttr != null) {
+ 178  			return txAttr;
+ 179  		}
+ 180
+ 181  		// Second try is the transaction attribute on the target class.
+ 182  		txAttr = findTransactionAttribute(specificMethod.getDeclaringClass());
+ 183  		if (txAttr != null && ClassUtils.isUserLevelMethod(method)) {
+ 184  			return txAttr;
+ 185  		}
+ 186
+ 187  		if (specificMethod != method) {
+ 188  			// Fallback is to look at the original method.
+ 189  			txAttr = findTransactionAttribute(method);
+ 190  			if (txAttr != null) {
+ 191  				return txAttr;
+ 192  			}
+ 193  			// Last fallback is the class of the original method.
+ 194  			txAttr = findTransactionAttribute(method.getDeclaringClass());
+ 195  			if (txAttr != null && ClassUtils.isUserLevelMethod(method)) {
+ 196  				return txAttr;
+ 197  			}
+ 198  		}
+ 199
+ 200  		return null;
+ 201  	}
+
+# 三个要点：
+#   ① :167 是唯一一道「一票否决」，它判断的是传进来的 method 本身，不是 specificMethod。
+#   ② :182 问的是 specificMethod.getDeclaringClass()，也就是「这个方法声明在哪个类」，
+#      不是 Bean 的类 —— I 段（类级注解写在子类、方法继承自父类）读出 null 就是这个原因。
+#   ③ :183 / :195 那个 isUserLevelMethod 几乎永远是 true（只有编译器生成的 synthetic 方法会是 false），
+#      所以这两行不用太在意，真正卡人的是 :182 的「声明类」和 :167 的「非 public」。
+
+
+=============== 2. 第 2 步的「find」并不只看当前方法 ===============
+# 这一条是今天最大的意外：我按「只看当前方法」写预期，D2 / H1 / H2 / E 四处当场 NG。
+# 输出 D2：method=实现方法（没有注解），照样读出 REQUIRED —— 因为接口方法上有。
+# 输出 H1：子类重写、自己没有注解，照样读出 REQUIRED —— 因为父类方法上有。
+AnnotationTransactionAttributeSource.java
+ 150  	@Override
+ 151  	@Nullable
+ 152  	protected TransactionAttribute findTransactionAttribute(Class<?> clazz) {
+ 153  		return determineTransactionAttribute(clazz);
+ 154  	}
+ 155
+ 156  	@Override
+ 157  	@Nullable
+ 158  	protected TransactionAttribute findTransactionAttribute(Method method) {
+ 159  		return determineTransactionAttribute(method);
+ 160  	}
+
+# 再往下是 determineTransactionAttribute -> SpringTransactionAnnotationParser
+#   -> AnnotatedElementUtils.findMergedAnnotationAttributes(element, Transactional.class, false, false)
+# 「find」语义的实际实现在这里：传进来的是 Method，就走 processMethod。
+
+AnnotationsScanner.java
+ 238  	private static <C, R> R processMethod(C context, Method source,
+ 239  			SearchStrategy searchStrategy, AnnotationsProcessor<C, R> processor) {
+ 240
+ 241  		switch (searchStrategy) {
+ 242  			case DIRECT:
+ 243  			case INHERITED_ANNOTATIONS:
+ 244  				return processMethodInheritedAnnotations(context, source, processor);
+ 245  			case SUPERCLASS:
+ 246  				return processMethodHierarchy(context, new int[] {0}, source.getDeclaringClass(),
+ 247  						processor, source, false);
+ 248  			case TYPE_HIERARCHY:
+ 249  			case TYPE_HIERARCHY_AND_ENCLOSING_CLASSES:
+ 250  				return processMethodHierarchy(context, new int[] {0}, source.getDeclaringClass(),
+ 251  						processor, source, true);       // <- 最后这个 true = 连接口一起找
+ 252  		}
+
+# findMergedAnnotation 走的是 TYPE_HIERARCHY，所以 includeInterfaces 是 true：
+# 查完当前方法，还会顺着「重写的父类方法」和「实现的接口方法」一路找上去。
+
+AnnotationsScanner.java
+ 305  			if (Modifier.isPrivate(rootMethod.getModifiers())) {
+ 306  				return null;
+ 307  			}
+ 308  			if (calledProcessor) {
+ 309  				aggregateIndex[0]++;
+ 310  			}
+ 311  			if (includeInterfaces) {
+ 312  				for (Class<?> interfaceType : sourceClass.getInterfaces()) {
+ 313  					R interfacesResult = processMethodHierarchy(context, aggregateIndex,
+ 314  						interfaceType, processor, rootMethod, true);
+ 315  					if (interfacesResult != null) {
+ 316  						return interfacesResult;
+ 317  					}
+ 318  				}
+ 319  			}
+ 320  			Class<?> superclass = sourceClass.getSuperclass();
+ 321  			if (superclass != Object.class && superclass != null) {
+ 322  				R superclassResult = processMethodHierarchy(context, aggregateIndex,
+ 323  					superclass, processor, rootMethod, includeInterfaces);
+ 324  				if (superclassResult != null) {
+ 325  					return superclassResult;
+ 326  				}
+ 327  			}
+
+# 「算不算被重写」只看三件事：不是 private、名字一样、参数类型一样（泛型擦除后也算）。
+AnnotationsScanner.java
+ 360  	private static boolean isOverride(Method rootMethod, Method candidateMethod) {
+ 361  		return (!Modifier.isPrivate(candidateMethod.getModifiers()) &&
+ 362  				candidateMethod.getName().equals(rootMethod.getName()) &&
+ 363  				hasSameParameterTypes(rootMethod, candidateMethod));
+ 364  	}
+
+# 所以流传的两句话在 5.3 上都不成立：
+#   「@Transactional 必须写在实现类上」 —— 写接口方法上一样生效（P1 / P2 都 begin=1）。
+#   「子类重写之后父类的注解就失效」 —— 没失效（P3 的 begin=1，属性是顺重写链捞上来的）。
+# 而「第 4 步回退到原方法」其实很少有机会上场：第 2 步的 find 已经把该找的都找完了。
+
+
+=============== 3. publicMethodsOnly：默认关死非 public，且 5.3 没有 setter ===============
+# 输出 J1/J2/J3：protected / 包级私有 / private，三个都是 null。
+# 输出 K/L：换成 new AnnotationTransactionAttributeSource(false) 之后，两个都能读出来。
+AnnotationTransactionAttributeSource.java
+  69  	private final boolean publicMethodsOnly;
+ ...
+  79  	public AnnotationTransactionAttributeSource() {
+  80  		this(true);                                  // <- 默认值就在这一行
+  81  	}
+ ...
+  88  	 * @param publicMethodsOnly whether to support public methods that carry
+  89  	 * the {@code Transactional} annotation only (typically for use
+  90  	 * with proxy-based AOP), or protected/private methods as well
+  91  	 * (typically used with AspectJ class weaving)
+  92  	public AnnotationTransactionAttributeSource(boolean publicMethodsOnly) {
+  93  		this.publicMethodsOnly = publicMethodsOnly;
+ 187  	protected boolean allowPublicMethodsOnly() {
+ 188  		return this.publicMethodsOnly;
+ 189  	}
+
+# 注意：这个版本只有构造器，没有 setPublicMethodsOnly（grep 全类 0 命中）。
+# 注解驱动下那个属性源是 ProxyTransactionManagementConfiguration 自己 new 的，
+# 想改成 false 得自己声明 TransactionInterceptor + TransactionAttributeSource，
+# 普通业务里没人这么干 —— 所以实际上「非 public 方法上的 @Transactional」就是废的。
+# 另外 L 段说明：属性源能查出来 ≠ 代理能拦住。private 方法 CGLIB 也拦不到（W06 Day 2 已实测）。
+
+
+=============== 4. getMostSpecificMethod：为什么 JDK 代理和 CGLIB 传进来的东西不一样 ===============
+# 输出 D1 / D2：同一对「接口 + 实现」，只换传进来的 Method，结果一样是 REQUIRED，
+# 但原因不同 —— D1 是第 2 步的 find 顺着接口找到的，D2 也是第 2 步的 find 顺着接口找到的。
+# 换句话说，两种代理在这一段上殊途同归；差别在「谁去调 getTransactionAttribute」时的 method 是谁。
+ClassUtils.java
+1288  	public static Method getMostSpecificMethod(Method method, @Nullable Class<?> targetClass) {
+1289  		if (targetClass != null && targetClass != method.getDeclaringClass() &&
+1290  				(isOverridable(method, targetClass) || !method.getDeclaringClass().isAssignableFrom(targetClass))) {
+1291  			try {
+1292  				if (Modifier.isPublic(method.getModifiers())) {
+1293  					try {
+1294  						return targetClass.getMethod(method.getName(), method.getParameterTypes());
+1295  					}
+1296  					catch (NoSuchMethodException ex) {
+1297  						return method;
+1298  					}
+1299  				}
+1300  				else {
+1301  					Method specificMethod =
+1302  							ReflectionUtils.findMethod(targetClass, method.getName(), method.getParameterTypes());
+1303  					return (specificMethod != null ? specificMethod : method);
+1304  				}
+1305  			}
+
+# :1294 那句 targetClass.getMethod(...) 是「拿目标类上的同名方法」，
+# 但 getMethod 对继承来的方法返回的仍然是父类那个 Method 对象（声明类不变）。
+# 这就是 I 段的机制：specificMethod 的声明类还是 PlainBase，第 182 行问的还是 PlainBase 的类注解。
+
+
+=============== 5. 缓存：键是「方法 + 目标类」，缺一个就串味 ===============
+# 输出里 A~L 每段只查一次，看不出缓存；但如果拿同一个方法配不同的 targetClass 反复查，
+# 必须两个都在键里，否则「接口方法 + 实现类」和「实现方法 + 实现类」会互相污染。
+AbstractFallbackTransactionAttributeSource.java
+ 104  	public TransactionAttribute getTransactionAttribute(Method method, @Nullable Class<?> targetClass) {
+ 105  		if (method.getDeclaringClass() == Object.class) {
+ 106  			return null;
+ 107  		}
+ 108
+ 109  		// First, see if we have a cached value.
+ 110  		Object cacheKey = getCacheKey(method, targetClass);
+ 111  		TransactionAttribute cached = this.attributeCache.get(cacheKey);
+ ...
+ 124  			TransactionAttribute txAttr = computeTransactionAttribute(method, targetClass);
+ ...
+ 153  	protected Object getCacheKey(Method method, @Nullable Class<?> targetClass) {
+ 154  		return new MethodClassKey(method, targetClass);
+ 155  	}
+
+# 顺带一个副作用：属性对象是缓存的、被复用的一份。所以谁要是改了它（比如 setDescriptor），
+# 影响的是所有走同一个键的调用 —— 这也是它为什么在 :131-134 里只补 descriptor，不动别的。
+
+
+=============== 6. readOnly 到底落到哪儿：指令发出去了，H2 不认 ===============
+# 输出 P7 序列：setReadOnly(true) -> setAutoCommit(false) -> setAutoCommit(true) -> setReadOnly(false)
+# 输出 P7 正文：方法里 conn.isReadOnly() = false，插一行还成功。
+# 三件事连起来才有意义：指令发了、标记没记住、写也没拦。
+DataSourceUtils.java
+ 185  		if (definition != null && definition.isReadOnly()) {
+ 186  			try {
+ 187  				if (debugEnabled) {
+ 188  					logger.debug("Setting JDBC Connection [" + con + "] read-only");
+ 189  				}
+ 190  				con.setReadOnly(true);                 // <- 第一项，Spring 确实下发了
+ 191  			}
+ ...
+ 250  			if (resetReadOnly) {
+ 251  				if (debugEnabled) {
+ 252  					logger.debug("Resetting read-only flag of JDBC Connection [" + con + "]");
+ 253  				}
+ 254  				con.setReadOnly(false);                // <- 第四项，收尾还原
+ 255  			}
+
+# 单独验一句 H2 的行为（不进快照，结论写在这里）：
+#   一条裸连接上 setReadOnly(true) 不抛异常，紧接着 isReadOnly() 还是 false，建表插入照样成功。
+# 所以 H2 2.2.224 把 readOnly 当摆设。**这条结论不能搬到 MySQL** ——
+# MySQL 的只读事务是真会拒绝写的，换库之后必须重测，别拿这里的输出当通用结论。

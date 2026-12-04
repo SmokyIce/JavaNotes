@@ -1288,3 +1288,84 @@ NEVER 有外层：    IllegalTransactionStateException: Existing transaction fou
 > 对账时被当成「已处理」。后来改成 `REQUIRES_NEW` + 明确的「通知中/已通知」状态机。
 > 落点：**要让一段逻辑不受回滚影响，用 `REQUIRES_NEW` 明确表达意图；
 > `NOT_SUPPORTED` 只说明「这里没有事务」，不说明「这里的写要保留」。**
+
+### 26. `@Transactional` 写在接口方法上、父类方法上、类上，到底哪一层算数？
+
+**一句话：先看方法、再看「方法声明所在的那个类」；而「看方法」这件事本身会顺着重写链和接口往上爬。**
+
+查找实现在 `AbstractFallbackTransactionAttributeSource.computeTransactionAttribute`（`:165-201`），四步：
+
+```text
+第 0 步  allowPublicMethodsOnly() && !public  ->  直接 null
+第 1 步  specificMethod = AopUtils.getMostSpecificMethod(method, targetClass)
+第 2 步  找 specificMethod 上的注解
+第 3 步  找 specificMethod.getDeclaringClass() 上的注解
+第 4 步  仅当 specificMethod != method：再找原方法、原方法的声明类
+```
+
+**关键在「第 2 步的找不是单点查找」。** `findTransactionAttribute(method)` 走的是 Spring 的 find 语义
+（`AnnotationsScanner:238-252` 调 `processMethodHierarchy(..., includeInterfaces=true)`），
+会顺着**重写的父类方法**和**实现的接口方法**逐层找。所以：
+
+| 摆法 | 实测结果（Spring 5.3.39） |
+| :--- | :--- |
+| 只有方法上有 | `REQUIRED` |
+| 只有类上有 | `REQUIRED` |
+| 类上只读 + 方法上默认 | `REQUIRED / ro=false`（方法赢） |
+| 接口方法有、实现类没有（JDK / CGLIB 都试了） | `REQUIRED`，运行时 `begin=1` |
+| 接口方法默认 + 实现类类级只读 | `REQUIRED / ro=false`（接口方法赢） |
+| 父类方法有 + 子类重写无注解 | `REQUIRED`，运行时 `begin=1` |
+| **类级注解写在子类 + 方法继承自父类** | **`null`，容器里连代理都不造** |
+
+**所以两句流行说法要改：**
+
+- 「`@Transactional` 必须写在实现类上」——不成立，写接口方法上一样生效（JDK 和 CGLIB 都读得到）。
+  建议写实现类，但理由是可读性，不是「不写就不生效」。
+- 「子类重写之后父类的注解失效」——也不成立（实测 `begin=1`）。
+
+**真正会丢的只有一个组合**：类级注解写在**子类**、方法却**继承自父类**。
+因为第 3 步问的是 `specificMethod.getDeclaringClass()` —— 方法声明在父类，问的就是父类，
+子类那个注解从头到尾没被问过。
+
+**面试官可能追问：**
+
+- 「那非 public 方法呢？」——默认一票否决。`publicMethodsOnly` 默认 `true`
+  （`AnnotationTransactionAttributeSource:79-80`），而且 5.3 这个类**没有 setter**，只能换构造器。
+  注解驱动下那个属性源是框架自己 new 的，业务里改不了 —— 所以 protected 方法上的注解实际上就是废的。
+- 「关掉开关之后 private 方法能生效吗？」——属性源能查出来，但代理拦不到（CGLIB 也不拦 private）。
+  **「查得出来」和「拦得到」是两层事。**
+- 「怎么快速判断事务没生效是哪一类？」——先看 Bean 是不是代理：属性一条都没读出来时，
+  后处理器根本不会造代理（实测取出来的是真身，`begin=0`）。有代理但 `ask=0`，才是自调用 / final。
+
+**落点：** 排查「事务没生效」，顺序是 **Bean 是不是代理 → 方法是不是 public → 异常类型认不认**，
+不要一上来就怀疑数据库。
+
+### 27. `@Transactional(readOnly = true)` 能防住写吗？
+
+**不能当权限用，它只是往连接上下发一个提示。**
+
+Spring 在 `DataSourceUtils.prepareConnectionForTransaction`（`:185-190`）里，如果属性是只读，
+就调一次 `con.setReadOnly(true)`；事务收尾再还原成 `false`（`:250-254`）。
+我们给连接包了一层电表，把调用序列记下来，实测是：
+
+```text
+setReadOnly(true) -> setAutoCommit(false) -> setAutoCommit(true) -> setReadOnly(false)
+```
+
+**指令确实发出去了**（第一项）。但：
+
+- 方法体里读 `conn.isReadOnly()` 还是 `false`；
+- 在只读事务里插一行，**照样成功**；
+- 拿一条裸连接单独试：`setReadOnly(true)` 不抛异常、`isReadOnly()` 仍为 `false`、建表插入也过。
+
+结论：**H2 2.2.224 把 `readOnly` 当摆设**。这条不能搬到 MySQL —— MySQL 的只读事务是真会拒绝写的。
+
+**面试官可能追问：**
+
+- 「那 `readOnly = true` 还有什么用？」——给 ORM / 连接池一个提示：可以做只读路由（读写分离）、
+  可以跳过脏检查（Hibernate 的 `FlushMode.MANUAL`）。**性能上的收益是真的，安全上的收益是假的。**
+- 「怎么确认它到底有没有生效？」——别只看 `isReadOnly()` 的返回值。
+  要分开验两件事：Spring 有没有下发（装电表数 `setReadOnly` 调用）、数据库认不认（裸连接上试一次写）。
+  这两个混在一起，就会得出「Spring 没设置」这种错误结论。
+
+**落点：** 「只读」在不同数据库上语义不同，**凡是涉及只读、隔离、锁的结论，都必须带库名和版本**。

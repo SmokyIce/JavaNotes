@@ -8,13 +8,13 @@
 
 **三条规则**：① 60 分钟产出「知识点 / 代码 / 笔记」任意两样即算数，只有「没打开 IDE」才算失败；② **取消补课** —— 断档后从当天该做的那一小步接着走；③ 只细化当前与下一个里程碑。
 
-## 当前状态（2026-12-03）
+## 当前状态（2026-12-04）
 
-M0 封板 10-27 → M1 封板 11-20 → M2 Spring 内核进行中：**W05 封板 11-25、W06 AOP 封板 11-30、W07 事务 Day 1/2/3 完成（12-01 ~ 12-03）**。
+M0 封板 10-27 → M1 封板 11-20 → M2 Spring 内核进行中：**W05 封板 11-25、W06 AOP 封板 11-30、W07 事务 Day 1/2/3/4 完成（12-01 ~ 12-04）**。
 
-- **下一步：W07 Day 4 = `@Transactional` 写在哪一层才算数**（方法 → 目标类 → 接口/父类的查找顺序 + `allowPublicMethodsOnly`）。⚠️ 先读 `AnnotationTransactionAttributeSource.computeTransactionAttribute`，别凭印象写实验。
-- W07 Day1：8 个形态 8/8 + 传播 P1/P2/P3。Day2：四级别 × 五现象矩阵。Day3：NESTED 八段 + 两块电表（`SavepointMeter`）。
-- 题库：Java基础 24 / Java并发 12 / Spring 25（M2 只要 6 道，已超额）。
+- **下一步：W07 Day 5 = 收尾封板**（照 `BoardCheck` 把四天结论写成断言；七格知识点逐格对撞；`readOnly` 那条单独标「换 MySQL 待复验」）。
+- W07 Day1：8 个形态 8/8 + 传播 P1/P2/P3。Day2：四级别 × 五现象矩阵。Day3：NESTED 八段 + 两块电表。Day4：17 行查找规则 + 7 段运行时（JDK/CGLIB）。
+- 题库：Java基础 24 / Java并发 12 / Spring 27（M2 只要 6 道，已超额）。
 - 待办：w05 的 `pom.xml` 本机没 Maven、未验证；装 Maven 后和 `run.sh day5.BoardCheck` 对撞。
 
 ## 目录职责
@@ -50,6 +50,7 @@ M0 封板 10-27 → M1 封板 11-20 → M2 Spring 内核进行中：**W05 封板
 - **W05 IOC/DI**：价值是「3 个调用点 → 1 个装配点」；Bean 在 `refresh()` 里造完；循环依赖差别只有三行顺序（582 造→613 暴露→619 灌）；生命周期 ①构造→②BPP.before→③@PostConstruct→④afterPropertiesSet→⑤initMethod→⑥BPP.after；**prototype 销毁 0 次**；提前创建 → `not eligible for auto-proxying` = 代理套不上 = 事务/异步必然失效；`@Autowired` 多候选按**字段名**回退；集合**不是**兜底。
 - **W06 AOP**：代理在 `wrapIfNecessary:328` 套上；`this.xxx()` 用纯 JDK 代理就能证；`within(接口)` 命中 0 且不报错；写宽到 `execution(* …pkg..*.*(..))` 会连 `@Configuration` 的 `@Bean` 方法都拦（`..` 是「零个或多个」子包）；**容器不是造代理的必要条件**；`setOrder()` 在裸 `ProxyFactory` 里白写；`toString` +1、`equals/hashCode` +0；封板 `day4/BoardCheck` 43/43。
 - **W07 事务（当前）**：**「不滚」是主动提交**（`TransactionAspectSupport:684-689` 的 else 里直接 commit），受检异常下 `begin=1 commit=1`、看着正常但数据留库里；判据只有 `DefaultTransactionAttribute:186` 一行 RuntimeException||Error；`TransactionTemplate` 对同一受检异常反而会滚（方向相反）。**传播的本质是「换不换连接」**：REQUIRED 同 conn、内层看得见外层未提交行、外层回滚内层白干；REQUIRES_NEW 换 conn、内层只看到 2 行、外层回滚带不走。**final 方法跑在 Objenesis 造的「空壳」上**（构造器没跑 → `No DataSource specified` / NPE）；`getTransaction`/`commit`/`rollback` 都是 final，装电表只能覆写 `do*` 系列。
+- **W07 注解查找（12-04）**：**四步是「方法 → 它的声明类 → 原方法 → 原声明类」，但第 2 步的 find 会顺着重写链和接口往上爬**（`AnnotationsScanner:238-252` 的 `includeInterfaces=true`）→ 注解写接口方法上、父类方法上都生效，**子类重写后父类注解也不失效**（P1/P2/P3 的 `begin` 全是 1）。两条流行说法（「必须写实现类」「重写就失效」）在 5.3 上都不成立。**唯一会丢的**：类级注解写在子类、方法继承自无参父类 —— 第 3 步问的是 `specificMethod.getDeclaringClass()`（I 段 `null`），运行时**连代理都不造**（P4 `begin=0`，数据 autocommit 落地）。非 public 一票否决（`publicMethodsOnly` 默认 true，**:79-80**，且 5.3 无 setter）。`readOnly`：电表序列 `setReadOnly(true)→setAutoCommit(false)→setAutoCommit(true)→setReadOnly(false)`，**指令下发了但 H2 2.2.224 不记也不拦** → 只对 H2 成立。
 - **W07 嵌套（12-03）**：**`NESTED` 在事务管理器那层什么都没干** —— `begin=1 commit=1 rollback=0`，内层「提交」是 `releaseSavepoint`（`processCommit:732`）、「回滚」是 `rollback(savepoint)`（`processRollback:826`），`doCommit`/`doRollback` 一次都不调；光看管理器电表它和「没调过内层」长得一样，必须往 JDBC 层装第二块表。**外层能继续提交是因为没挂 rollback-only**：保存点分支命中后直接 return，走不到 `:845` 的 `doSetRollbackOnly`（换成 REQUIRED 就挂上，catch 住也照样 `UnexpectedRollbackException`）。**保存点是断点不是保护罩**：内层成功就 release，外层一炸 `rollback()` 一路到底（S2 只剩 `[1,2]`）。NESTED 与 REQUIRES_NEW 结果可完全一样（都 `[1,2,11,12]`），代价是 `begin 1 vs 2` + `suspend 0 vs 1` + 同 conn vs `conn#2`。**`nestedTransactionAllowed` 默认是开的**（抽象基类 `:120` false，`DataSourceTransactionManager:136` 构造器 true）—— 查默认值要看手上这个类。`NOT_SUPPORTED` 不报错、挂起后用 autocommit 连接跑（46 当场落地，`commit` 计数 0），比 `NEVER` 危险。
 - **W07 隔离（12-02）**：H2 2.2.224 实测矩阵 —— 脏读只在 RU 发生（RU 没被降级，读到未提交 999）；不可重复读 / 幻读 / 丢失更新在 RC 全发生、RR 起全挡（H2 的 RR 是快照，不是 MySQL 的间隙锁）；**写偏斜四个级别全没挡**（各改一行，写写冲突检测不到，最终总额 -100）。级别调高的代价在写：RC 覆盖成功（丢失更新），RR/SER 抛 `40001 Deadlock detected`（其实是并发写冲突）→ 真实成本是「写要能重试」。`isolation` 落点：模板 RR 连接 2→4→2、注解 SER 连接 8；**内层写级别静默无效**（`:493` 第三个参数 false，不进 doBegin），开 `validateExistingTransaction` 才抛（消息含 `(unknown)`，因线程变量为 null）。默认级别 = 「不下指令」，不设也不还原。
 
@@ -82,6 +83,9 @@ M0 封板 10-27 → M1 封板 11-20 → M2 Spring 内核进行中：**W05 封板
 - **查「某个开关的默认值」要看手上这个类，不是它的父类**：`nestedTransactionAllowed` 抽象基类 false、`DataSourceTransactionManager` 构造器 true。
 - **`autocommit=true` 时没有 `commit()` 调用，数据照样落地**：「commit 次数」不能当「有没有写入」的证据。
 - **改了代码要重新生成快照，顺手核对里面的行数/数字**（今天文件头写的 184 行，去掉两块表后实际 177，六个文件都得改）。
+- **`findTransactionAttribute(method)` 不是单点查找**：它走 find 语义，会顺着重写链和接口往上找。读源码读到「看得懂」不等于「不漏参数」—— 今天 17 行属性表 5 行 NG，就是因为漏看了 `includeInterfaces`。
+- **造对照组的底座必须真的干净**：I 段和 P4 第一版都拿「方法上本来就有注解」的父类当底座，测出来像「类级注解生效」。**底座带一点杂质，差异就归不到想验的原因上。**
+- **补空只解决中文，不解决超长**：`%-14s` 遇上 `REQUIRES_NEW/ro=false`（21 字符）照样把整列推走。值列也要留够宽度。
 
 ## 断档口径
 
