@@ -1,0 +1,199 @@
+##### W08 Day 1 · 源码对照（spring-context / spring-aop / spring-core 的 5.3.39-sources.jar）
+##### 行号是源码文件里的真实行号，与 day1-result.txt 的输出逐条对撞过
+
+===== A. 切点是怎么长出来的：类级与方法级两个 AnnotationMatchingPointcut（true = 查继承来的注解）
+      AsyncAnnotationAdvisor.java:158-176
+
+ 158| 	 * Calculate a pointcut for the given async annotation types, if any.
+ 159| 	 * @param asyncAnnotationTypes the async annotation types to introspect
+ 160| 	 * @return the applicable Pointcut object, or {@code null} if none
+ 161| 	 */
+ 162| 	protected Pointcut buildPointcut(Set<Class<? extends Annotation>> asyncAnnotationTypes) {
+ 163| 		ComposablePointcut result = null;
+ 164| 		for (Class<? extends Annotation> asyncAnnotationType : asyncAnnotationTypes) {
+ 165| 			Pointcut cpc = new AnnotationMatchingPointcut(asyncAnnotationType, true);
+ 166| 			Pointcut mpc = new AnnotationMatchingPointcut(null, asyncAnnotationType, true);
+ 167| 			if (result == null) {
+ 168| 				result = new ComposablePointcut(cpc);
+ 169| 			}
+ 170| 			else {
+ 171| 				result.union(cpc);
+ 172| 			}
+ 173| 			result = result.union(mpc);
+ 174| 		}
+ 175| 		return (result != null ? result : Pointcut.TRUE);
+ 176| 	}
+
+===== B. 拦截器入口：先 determineAsyncExecutor，再 doSubmit（调用方不等活干完）
+      AsyncExecutionInterceptor.java:100-130
+
+ 100| 	@Override
+ 101| 	@Nullable
+ 102| 	public Object invoke(final MethodInvocation invocation) throws Throwable {
+ 103| 		Class<?> targetClass = (invocation.getThis() != null ? AopUtils.getTargetClass(invocation.getThis()) : null);
+ 104| 		Method specificMethod = ClassUtils.getMostSpecificMethod(invocation.getMethod(), targetClass);
+ 105| 		final Method userDeclaredMethod = BridgeMethodResolver.findBridgedMethod(specificMethod);
+ 106| 
+ 107| 		AsyncTaskExecutor executor = determineAsyncExecutor(userDeclaredMethod);
+ 108| 		if (executor == null) {
+ 109| 			throw new IllegalStateException(
+ 110| 					"No executor specified and no default executor set on AsyncExecutionInterceptor either");
+ 111| 		}
+ 112| 
+ 113| 		Callable<Object> task = () -> {
+ 114| 			try {
+ 115| 				Object result = invocation.proceed();
+ 116| 				if (result instanceof Future) {
+ 117| 					return ((Future<?>) result).get();
+ 118| 				}
+ 119| 			}
+ 120| 			catch (ExecutionException ex) {
+ 121| 				handleError(ex.getCause(), userDeclaredMethod, invocation.getArguments());
+ 122| 			}
+ 123| 			catch (Throwable ex) {
+ 124| 				handleError(ex, userDeclaredMethod, invocation.getArguments());
+ 125| 			}
+ 126| 			return null;
+ 127| 		};
+ 128| 
+ 129| 		return doSubmit(task, executor, invocation.getMethod().getReturnType());
+ 130| 	}
+
+===== C. 找不到 executor 时的兜底：new SimpleAsyncTaskExecutor()
+      AsyncExecutionInterceptor.java:154-159
+
+ 154| 	@Override
+ 155| 	@Nullable
+ 156| 	protected Executor getDefaultExecutor(@Nullable BeanFactory beanFactory) {
+ 157| 		Executor defaultExecutor = super.getDefaultExecutor(beanFactory);
+ 158| 		return (defaultExecutor != null ? defaultExecutor : new SimpleAsyncTaskExecutor());
+ 159| 	}
+
+===== D. 每个方法缓存一个 executor；@Async("名字") 就先按名字找
+      AsyncExecutionAspectSupport.java:162-182
+
+ 162| 	@Nullable
+ 163| 	protected AsyncTaskExecutor determineAsyncExecutor(Method method) {
+ 164| 		AsyncTaskExecutor executor = this.executors.get(method);
+ 165| 		if (executor == null) {
+ 166| 			Executor targetExecutor;
+ 167| 			String qualifier = getExecutorQualifier(method);
+ 168| 			if (StringUtils.hasLength(qualifier)) {
+ 169| 				targetExecutor = findQualifiedExecutor(this.beanFactory, qualifier);
+ 170| 			}
+ 171| 			else {
+ 172| 				targetExecutor = this.defaultExecutor.get();
+ 173| 			}
+ 174| 			if (targetExecutor == null) {
+ 175| 				return null;
+ 176| 			}
+ 177| 			executor = (targetExecutor instanceof AsyncListenableTaskExecutor ?
+ 178| 					(AsyncListenableTaskExecutor) targetExecutor : new TaskExecutorAdapter(targetExecutor));
+ 179| 			this.executors.put(method, executor);
+ 180| 		}
+ 181| 		return executor;
+ 182| 	}
+
+===== E. 默认 executor 的查找顺序：唯一 TaskExecutor → 名为 taskExecutor → 放弃
+      AsyncExecutionAspectSupport.java:227-263
+
+ 227| 	protected Executor getDefaultExecutor(@Nullable BeanFactory beanFactory) {
+ 228| 		if (beanFactory != null) {
+ 229| 			try {
+ 230| 				// Search for TaskExecutor bean... not plain Executor since that would
+ 231| 				// match with ScheduledExecutorService as well, which is unusable for
+ 232| 				// our purposes here. TaskExecutor is more clearly designed for it.
+ 233| 				return beanFactory.getBean(TaskExecutor.class);
+ 234| 			}
+ 235| 			catch (NoUniqueBeanDefinitionException ex) {
+ 236| 				logger.debug("Could not find unique TaskExecutor bean. " +
+ 237| 						"Continuing search for an Executor bean named 'taskExecutor'", ex);
+ 238| 				try {
+ 239| 					return beanFactory.getBean(DEFAULT_TASK_EXECUTOR_BEAN_NAME, Executor.class);
+ 240| 				}
+ 241| 				catch (NoSuchBeanDefinitionException ex2) {
+ 242| 					if (logger.isInfoEnabled()) {
+ 243| 						logger.info("More than one TaskExecutor bean found within the context, and none is named " +
+ 244| 								"'taskExecutor'. Mark one of them as primary or name it 'taskExecutor' (possibly " +
+ 245| 								"as an alias) in order to use it for async processing: " + ex.getBeanNamesFound());
+ 246| 					}
+ 247| 				}
+ 248| 			}
+ 249| 			catch (NoSuchBeanDefinitionException ex) {
+ 250| 				logger.debug("Could not find default TaskExecutor bean. " +
+ 251| 						"Continuing search for an Executor bean named 'taskExecutor'", ex);
+ 252| 				try {
+ 253| 					return beanFactory.getBean(DEFAULT_TASK_EXECUTOR_BEAN_NAME, Executor.class);
+ 254| 				}
+ 255| 				catch (NoSuchBeanDefinitionException ex2) {
+ 256| 					logger.info("No task executor bean found for async processing: " +
+ 257| 							"no bean of type TaskExecutor and no bean named 'taskExecutor' either");
+ 258| 				}
+ 259| 				// Giving up -> either using local default executor or none at all...
+ 260| 			}
+ 261| 		}
+ 262| 		return null;
+ 263| 	}
+
+===== F. 提交：返回值类型决定用 submit 还是 execute
+      AsyncExecutionAspectSupport.java:273-295
+
+ 273| 	@Nullable
+ 274| 	protected Object doSubmit(Callable<Object> task, AsyncTaskExecutor executor, Class<?> returnType) {
+ 275| 		if (CompletableFuture.class.isAssignableFrom(returnType)) {
+ 276| 			return CompletableFuture.supplyAsync(() -> {
+ 277| 				try {
+ 278| 					return task.call();
+ 279| 				}
+ 280| 				catch (Throwable ex) {
+ 281| 					throw new CompletionException(ex);
+ 282| 				}
+ 283| 			}, executor);
+ 284| 		}
+ 285| 		else if (ListenableFuture.class.isAssignableFrom(returnType)) {
+ 286| 			return ((AsyncListenableTaskExecutor) executor).submitListenable(task);
+ 287| 		}
+ 288| 		else if (Future.class.isAssignableFrom(returnType)) {
+ 289| 			return executor.submit(task);
+ 290| 		}
+ 291| 		else {
+ 292| 			executor.submit(task);
+ 293| 			return null;
+ 294| 		}
+ 295| 	}
+
+===== G. SimpleAsyncTaskExecutor 的真相：一个任务 new 一个 Thread 再 start
+      SimpleAsyncTaskExecutor.java:236-247
+
+ 236| 	/**
+ 237| 	 * Template method for the actual execution of a task.
+ 238| 	 * <p>The default implementation creates a new Thread and starts it.
+ 239| 	 * @param task the Runnable to execute
+ 240| 	 * @see #setThreadFactory
+ 241| 	 * @see #createThread
+ 242| 	 * @see java.lang.Thread#start()
+ 243| 	 */
+ 244| 	protected void doExecute(Runnable task) {
+ 245| 		Thread thread = (this.threadFactory != null ? this.threadFactory.newThread(task) : createThread(task));
+ 246| 		thread.start();
+ 247| 	}
+
+===== H. 线程名 = 类短名 + 递增序号（所以线程名本身就是类型证据）
+      CustomizableThreadCreator.java:160-175
+
+ 160| 	 * Return the thread name to use for a newly created {@link Thread}.
+ 161| 	 * <p>The default implementation returns the specified thread name prefix
+ 162| 	 * with an increasing thread count appended: e.g. "SimpleAsyncTaskExecutor-0".
+ 163| 	 * @see #getThreadNamePrefix()
+ 164| 	 */
+ 165| 	protected String nextThreadName() {
+ 166| 		return getThreadNamePrefix() + this.threadCount.incrementAndGet();
+ 167| 	}
+ 168| 
+ 169| 	/**
+ 170| 	 * Build the default thread name prefix for this factory.
+ 171| 	 * @return the default thread name prefix (never {@code null})
+ 172| 	 */
+ 173| 	protected String getDefaultThreadNamePrefix() {
+ 174| 		return ClassUtils.getShortName(getClass()) + "-";
+ 175| 	}

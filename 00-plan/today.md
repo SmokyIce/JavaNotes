@@ -3,87 +3,92 @@ title: 今天做什么
 date: 2026-12-07
 weekday: 周一
 milestone: M2 · Spring 内核
-task: W07 Day 5 — 收尾封板（60 条断言）
+task: W08 Day 1 — @Async 从哪儿开始
 status: 已完成
 ---
 
 # 今天 · 2026-12-07（周一）· 已完成
 
-> 12-04 → 12-07 隔了一个周末，按口径不补课，直接做封板。
-> 今天不学新东西：把 Day 1~4 说过的结论，一条条写成跑得起来的断言。
+> 今天是**同一天的第二个时间盒**（上午先把 W07 封板了，60 条断言 60/60）。
+> W07 讲「一次调用有没有事务」，W08 讲「调用被扔到另一个线程之后，原来那些东西还在不在」。
+> 今天不学用法，只把「`@Async` 凭什么生效」这条链接回 W06 的代理。
 
 ## 一、先查的遗留
 
 | 检查项 | 结果 |
 | :--- | :--- |
-| 清空 `out/` 全量重编 w07（22 文件 / 65 class，major 61）+ 跑 8 个入口 | ✅ 全 exit=0，行数 49/76/50/61/41/170/142/81，与 12-04 快照逐个一致，无回归 |
-| `01-notes` 里的未勾项 | W07 七格已全勾；剩下的是 W08 起（未解锁） |
-| `02-code` 空目录 | 没有；`w08-` 起只有 `.gitkeep`（未解锁，按口径不动） |
-| 上一个时间盒留的待办 | Day 4 的两条已结清（「必须写实现类上」的说法已从笔记清掉；`pom.xml` 那条仍标「未验证」） |
-| 与上一个时间盒的关系 | 12-04 → 12-07 隔一个周末，直接续做封板，不涉及补课 |
+| 清空 `out/` 全量重编 w07（22 文件 / 73 class，major 61）+ 跑 8 个入口 | ✅ 全 exit=0，行数 49/76/50/61/41/170/142/81，与 12-04 快照逐个一致 |
+| w07 封板自检 `day5/BoardCheck` | ✅ 60/60，`exit=0`，146 行 |
+| `01-notes` 里的未勾项 | W07 七格全勾；W08 的七格是今天起（今天勾三格） |
+| `02-code` 空目录 | 只剩 `w08-` 起的 `.gitkeep`（未解锁，按口径不动）→ 今天从 `.gitkeep` 建 `w08-spring-async/` |
+| 上一个时间盒留的待办 | 只有 `pom.xml` 那条（从 W05 挂到现在，本机无 Maven，仍标「未验证」） |
 
-**结论：无遗留需补**（没有半截代码）。今天的活全部来自 `today.md` 上一版写的「下一个时间盒」。
+**结论：无遗留需补**（没有半截代码）。
 
 ## 二、今天做的五件事
 
 | # | 做什么 | 产出 |
 | -: | :--- | :--- |
-| 1 | 把 17 种注解摆法的查找结果写成断言（不碰容器、不碰库） | `day5/BoardCheck` S1 |
-| 2 | 把 Day 4 的 7 段运行时搬进来，且补上「是不是代理」这一判据 | S2（12 条） |
-| 3 | 把 Day 1 的失效形态、传播，Day 3 的嵌套，Day 2 的隔离逐段断言 | S3~S6 |
-| 4 | `readOnly` 单独成段，末尾留 `[TODO]`：换 MySQL 待复验 | S7 |
-| 5 | 快照 + 笔记 Day 5 整节 + 题库 +2 + `today.md` / `MILESTONES.md` / `PROGRESS.md` | 六份文件 |
+| 1 | 从 `.gitkeep` 建 `w08-spring-async/`，`lib/` 直接沿 W07 的 11 个 jar | 工程骨架 + `run.sh` / `run.bat` |
+| 2 | 先证「不生效」：没开 `@EnableAsync` / 自调用 / `final` 各配读数 | `day1/AsyncShapes`（4 形态 + 汇总表） |
+| 3 | 查默认 executor：线程名、不同线程数、结束后存活数 | `day1/DefaultExecutor`（4 组容器 × 8 任务） |
+| 4 | 把「三个判据」写成一次调用同时抄的四个读数 | `measure()`：proxy / callMs / doneAtCall / 方法体线程 |
+| 5 | 快照 + 源码对照 + 笔记 + 题库 +2 + `today.md` / `MILESTONES.md` | 七份文件 |
 
-快照：`day5-result.txt`（146 行，60/60，`exit=0`，连跑三遍一致）
-工程：23 文件 / 73 class（major 61），9 个入口全部 `exit=0`
+快照：`day1-result.txt`（91 行，2 入口全 `exit=0`）
+源码：`day1-spring-source.txt`（8 段，行号与输出逐条对撞）
+工程：4 个 java / 11 个 class（major 61）
 
 ## 三、今天挖到的三个点
 
-1. **这条链只有四段，四段断掉的样子完全不同。**
-   引用不是代理（`ask=0`）／ 属性一条没读出来（**连代理都不造**）／ 异常类型不认（`begin=1 commit=1`）／
-   传播选错（`UnexpectedRollbackException`）。业务日志里全写着「事务没生效」，只能靠读数分辨。
+1. **异步只有一个判据：方法体在哪个线程。**
+   耗时能骗人的地方有三处：`final` 方法在 CGLIB 空壳上 `sleep(0)`（`callMs=1`）、
+   冷启动反而变大（第一版 105ms）、Windows 的 15.6ms 计时精度（300ms 睡成 310~330）。
+   汇总表里 D 行 `callMs=1`、`isDone=true` 最像「异步成功」，其实是同步跑在 `main` 上。
 
-2. **「写得出」和「钉得住」是两件事。**
-   这一周五次「先写结论后跑」都是被输出打回来的。断言把期望值写进代码 —— 以后换 Spring 版本，
-   哪条数字过期了它会自己红，不需要重读 146 行输出。
+2. **「配了池」不等于「池生效」。**
+   容器里有两个 `TaskExecutor`、又没标 `@Primary`、也没一个叫 `taskExecutor` 时，
+   `getBean(TaskExecutor.class)` 抛 `NoUniqueBeanDefinition`，查找链一路失败后
+   `AsyncExecutionInterceptor:158` 兜底 `new SimpleAsyncTaskExecutor()` —— 只留一句 INFO。
+   实测 8 个任务开了 8 条线程，而且看起来**更快**（153ms vs 577ms），因为压根没限流。
 
-3. **封板时最该防的是自己的脚手架。**
-   第一跑三条红：两条是断言写错（漏抄 `suspend`、拿 `List.contains` 当子串搜索），
-   只有 P6 那条需要复核。**断言红了先怀疑断言。**
+3. **线程名本身就是类型证据。**
+   默认执行器就是 `SimpleAsyncTaskExecutor`，它的名字是「类短名 + 递增序号」
+   （`CustomizableThreadCreator:173-174`），所以 `SimpleAsyncTaskExecutor-7` 比反射偷字段更直接。
+   序号跨调用连续还顺带证明了「executor 每个拦截器一个实例、缓存复用」（`SingletonSupplier`）。
 
-## 四、今天踩的坑（两个，都在断言自己身上）
+## 四、今天踩的坑（三个）
 
-- **`invoke()` 漏抄了 `r.suspend = tm.suspendCount`。** 电表数对了（`doSuspend` 确实进 1 次），
-  抄进结果对象时漏一行，于是「REQUIRES_NEW 的 `suspend=1`」报 FAIL —— 而同一段 `begin=2`、
-  库里 `[1, 2, 22]` 全对。拿 `Propagation` 单独跑一遍才确认是断言写错。
-- **`List.contains("...")` 不是子串匹配。** `Trace` 每行前面带毫秒时间戳，
-  找 `conn.readOnly=false` 永远等不到；要 `stream().anyMatch(l -> l.contains(...))`。
-  这种错长得和「结论不成立」一模一样。
+- **第一次测「调用即返回」得到 `callMs=105ms`。** 第一次调用要建拦截器、建线程、加载一堆类。
+  加 `warmup()` 再测，降到 0ms —— 冷启动不能算进调用耗时，否则「异步」看起来像「慢」。
+- **`final` 方法 `callMs=1ms`、`isDone=true`，像是异步成功了。** 它跑在空壳上，`this.cost` 是 0。
+  把 `this.cost` 打进日志才看见那个 0 —— W07 那条坑的第二次出场。
+- **没开 `@EnableAsync` 时 `callMs≈330`，不是 300。** 连跑两次都是 310~330，是 Windows 的 sleep 精度。
+  所以只比「≈0 vs ≈300」这个量级，别拿标称值去扣「异步开销」。
 
 ## 五、环境备忘
 
-- 跑今天：`./run.sh BoardCheck`（60 条，全绿才 `exit=0`）
-- `lib/` 仍是 11 个 jar，今天没加依赖；Day 5 也没有新增源码对照（引用的行号都来自前四天那五份）
-- 断言里刻意不写会抖的值：`$ProxyN`、`$$<hash>`、时间戳、线程数、`conn#n` 以外的自增值
-- 每个 case 之前都 `Db.reset()` + 电表归零 —— 上一段替这一段付账是最常见的假结论来源
+- 跑今天：`./run.sh AsyncShapes` / `./run.sh DefaultExecutor`
+- `lib/` 仍是 11 个 jar，本周**没有新增依赖**（`spring-context` 里有 `@EnableAsync`，`spring-aop` 里有拦截器）
+- 快照生成必须带 `-Dsun.stdout.encoding=UTF-8`，否则中文和 JUL 日志混成 GBK 乱码
+- 那句 INFO 日志（`No task executor bean found…`）是**证据**，快照里保留，别去压
 
 ---
 
 # 下一个时间盒（60 分钟）
 
-**W08 Day 1：`@Async` 从哪儿开始**
+**W08 Day 2：线程换了，原来那些东西还在不在**
 
-> W07 讲的是「一次调用有没有事务」，W08 讲的是「调用被扔到另一个线程之后，原来那些东西还在不在」。
-> 第一天的任务不是学 `@Async` 的用法，是先把「它凭什么生效」这条链接上 W06 的代理。
+> 今天只证明了「活确实换了个线程」。明天要证明的是代价：
+> 事务、`ThreadLocal`、请求上下文，全都绑在原来的线程上，换线程就是换了一份。
 
 | 时间 | 做什么 | 产出 |
 | -: | :--- | :--- |
-| 10 分钟 | 复述 W07：四段链 + 三个 0 次 + `readOnly` 口径 | 口头过 |
-| 15 分钟 | 从 `.gitkeep` 建 `w08-spring-async/`（`lib/` 沿 11 个 jar，无需新增） | 工程骨架 + `run.sh` |
-| 25 分钟 | 先证「不生效」：自调用 / `final` 方法 / 同类内部调用，三种形态各配一份 `await` 对照 | `day1/AsyncShapes` |
-| 10 分钟 | 查默认 executor 到底是谁（先打印类型，再数线程名与「每个任务一条新线程」） | `day1/DefaultExecutor` |
-| 5 分钟 | 快照 + 笔记 Day 1 整节 + 勾第一格 | 三份文件 |
+| 10 分钟 | 复述今天：三个判据 + 查找链的三个岔口 | 口头过 |
+| 25 分钟 | 真库量「异步方法里的事务在不在」：外层提交前后各发一次，子线程里查 `isActualTransactionActive()` 与连接绑定 | `day2/AsyncTx` |
+| 15 分钟 | 三种接法：事务方法里发异步 / 事务方法调异步 / 异步方法自己开事务 | 同上，三段对照 |
+| 10 分钟 | `void` 的异常去哪了：`SimpleAsyncUncaughtExceptionHandler` vs `Future.get()` | `day2/AsyncErrors` |
 
-> ⚠️ 「默认 executor 是 `SimpleAsyncTaskExecutor`」这句话先当**待验证的文档说法**，
-> 必须打印出真实类型、数一遍线程数才写进笔记 —— W07 的 `nestedTransactionAllowed` 就是被实测推翻的。
-> 事务与异步的边界（`ThreadLocal` 断掉）留到 Day 2，用真库量。
+> ⚠️ 结论只能写「在这个脚手架下实测」：换 `TaskDecorator`、换 `ThreadPoolTaskExecutor` 的
+> `contextAware`，或者换成 `CompletableFuture` 手写，行为都不一样。
+> 别忘了 Day 1 的判据：**先看线程名，再看事务读数**，顺序反了会把「没换线程」当成「事务没生效」。

@@ -130,6 +130,7 @@ W01 原来的 7 天任务里，有性价比高低之分。重新排序如下：
 > | 2026-12-03 | **W07 Day 3 · 嵌套事务（savepoint）** | `day3/NestedTx`（**8 个 case + 两块电表**：S0 前置 `isNestedTransactionAllowed() = true`（抽象基类 `:120` false，`DataSourceTransactionManager:136` 打开）/ **S1 NESTED 内层炸 + 外层提交**：`begin=1 commit=1 rollback=0`，JDBC 层 `setSavepoint=1 rollback(sp)=1 release=1 commit=1`，库里 `[1,2,11,12]` / **S2 外层炸**：内层先 `release`，外层 `rollback()` 一路到底，库里 `[1,2]` / **S3 REQUIRES_NEW 同场景**：结果一样 `[1,2,11,12]`，但 `begin=2 suspend=1`、`conn#1` + `conn#2` / **S4 REQUIRED 同场景**：`UnexpectedRollbackException` + 全丢 / S5 无外层时 `NESTED` 就是普通事务 / **S6a `MANDATORY` 无外层** `ask=1 begin=0` + 原文 / **S6b `NEVER` 有外层** 拒绝但外层照常提交 / **S6c `NOT_SUPPORTED`** 不报错、`suspend=1`、`conn#2 autocommit=true`、46 当场落地（`commit` 计数 0）、外层回滚后库 `[1,2,46]` / **S7 关掉开关** 收 `NestedTransactionNotSupportedException` 原文，`setSavepoint=0`）+ `NestOuter` / `NestInner` + `support/SavepointMeter`（包 `DataSource`，动态代理数 JDBC 动作，给每条连接发 `conn#n` 编号）；`day3-result.txt`（177 行，1 入口 exit=0）+ `day3-spring-source.txt`（8 段源码：`AbstractPlatformTransactionManager:443/457/732/826/845`、`AbstractTransactionStatus:139`、`JdbcTransactionObjectSupport:149/153/172/176`、`ConnectionHolder:185-187`、`DataSourceTransactionManager:136`）；笔记 W07 Day 3 整节（8 小节）+ 踩坑 +4 → 17 条 + 面试 +5 → 23 条 + 参考要点 Q8/Q9；`Spring.md` 23 → **25 题**（Q24 `NESTED` 怎么实现怎么选 / Q25 四种「不干活」的传播） |
 > | 2026-12-04 | **W07 Day 4 · 注解写在哪一层才算数** | `day4/AttributeLookup`（**17 行查找规则，全带「预期 / 判定」**，喂 `(Method, targetClass)` 给 `AnnotationTransactionAttributeSource`，不碰容器不碰库）：A 方法 / B 类 / C 方法盖类（`ro=false` 赢类上的只读）/ D1 接口方法 / D2 实现方法（**同为 `REQUIRED`：第 2 步的 find 顺着接口找**）/ E 接口方法默认读写压过实现类类级只读（`ro=false`）/ F 接口只读 vs 实现方法 `REQUIRES_NEW` / G 继承 / H1 子类重写无注解（**`REQUIRED`，父类注解没失效**）/ H2 重写调 super / **I 类级注解写在子类 + 方法继承自无注解父类 → `null`** / I2 类级写在父类 → `REQUIRED` / J1~J3 protected·包级·private 全 `null` / K·L 换 `new AnnotationTransactionAttributeSource(false)` 后两个都 `REQUIRED`） + `day4/ProxyLookup`（**7 段运行时**，JDK / CGLIB 各一个配置，7/7 符合预期）：P1 `JDK begin=1` / P2 `CGLIB begin=1` / P3 **父类注解 + 子类重写 `begin=1`** / **P4 类级写在子类 + 方法继承 → 取出来的是真身、`begin=0`，库里 `[1,2,51]` 是 autocommit 落的** / P5 子类调 super 只有一次 `begin`、两行同事务 / P6 接口方法压过类级只读，`conn.readOnly=false` / P7 只读事务写一行成功 + 电表序列 `setReadOnly(true)→setAutoCommit(false)→setAutoCommit(true)→setReadOnly(false)`）+ `LookupCases`（靶子全做成嵌套类）+ `support/Attr`（属性压一行 + 按显示宽度 `pad`）+ `support/RoMeter`（包 DataSource 记账 JDBC 调用序列）；`day4-result.txt`（**233 行**，2 入口全 exit=0）+ `day4-spring-source.txt`（6 段：`AbstractFallbackTransactionAttributeSource:165-201·104·153`、`AnnotationTransactionAttributeSource:79-80·150-160·187`、`AnnotationsScanner:238-252·305-327·360-364`、`ClassUtils:1288-1305`、`DataSourceUtils:185-190·250-254`）；笔记 W07 Day 4 整节（7 小节）+ 踩坑 +5（现 21 条）+ 面试 +6（现 26 条）+ 参考要点 Q10；`Spring.md` 25 → **27 题**（Q26 注解写哪一层算数 / Q27 `readOnly` 能不能防写） |
 > | 2026-12-07 | **W07 Day 5 · 收尾封板（四天结论写成 60 条断言）**，W07 封板 | `day5/BoardCheck`（七段 **60 条**，任一条不成立即 `exit=1`；**实测 60/60**、`exit=0`、连跑三遍一致：S1 属性查找 17（17 种摆法，I 段 `null`、J1~J3 全 `null`、K/L 换构造器后 `REQUIRED`）/ S2 运行时 12（P1/P2/P3 `begin=1`、**P4 `begin=0` 且 `isAopProxy=false`**、P5 一行两行同事务、P6 `conn.readOnly=false`、P7 `begin=1`）/ S3 失效形态 6（S0 对照 `1/0/1` 行 2；S1 自调用 `begin=0` 行 3；**S4 受检异常 `begin=1 commit=1` 行 3**；S5 `commit=0 rollback=1` 行 2；S3 final `begin=0`；S3a `No DataSource specified`）/ S4 传播 4（P1 `begin=1` 库 `[1,2]`；**P2 `begin=2 suspend=1` 库 `[1,2,22]`**；P3 `UnexpectedRollbackException`）/ S5 嵌套 8（`begin=1 commit=1`、`setSavepoint=1 release=1 rollback(sp)=1`、S2 库 `[1,2]`、S3 `begin=2`、S6c 46 当场落地、关开关收 `NestedTransactionNotSupportedException`）/ S6 隔离 11（RU 脏读 999 / RC 读不到；RC `1000→555` / RR `1000→1000`；RC 幻读 `2→3` / RR `2→2`；RC 覆盖 1100、RR·SER `40001`；**写偏斜四级全 `-100`**；`isolation` 落到连接 `4`、内层 SER 静默无效）/ S7 readOnly 2（写照样成功 + `setReadOnly=2` 序列，**单独标「换 MySQL 待复验」**））；`day5-result.txt`（146 行）；笔记 W07（Day 5 整节 6 小节 + 一句话总结 + 参考要点 Q11 + 踩坑 +2 → 23 条 + 面试 +2 → 28 条 + 打卡 12-07 + 状态 🟩）；`Spring.md` 27 → **29 题**（Q28 五分钟定位事务断在哪一段 / Q29 结论怎么证出来的） |
+> | 2026-12-07 | **W08 Day 1 · `@Async` 从哪儿开始**（`w08-spring-async/` 从 `.gitkeep` 建工程；`lib/` 沿 W07 的 11 个 jar，**本周无新增依赖**） | `day1/AsyncShapes`（四种形态 + 三读数汇总表：A 没开 `@EnableAsync` → `proxy=false`、`callMs=322`、线程 `main`；B 外部调用 → `proxy=true`、`callMs=0`、`isDone=false`、方法体在 `SimpleAsyncTaskExecutor-2`；C 自调用 → `callMs=314`、线程 `main`，方法体里 `isAopProxy(this)=false`；**D `final` 方法 → `callMs=1`、`isDone=true`、线程仍是 `main`**，`this.cost` 读到 **0**（CGLIB 空壳）；`warmup()` 把 105ms 冷启动挤出计时）+ `day1/DefaultExecutor`（四组容器 × 8 任务 × 120ms：A 无 `TaskExecutor` → `SimpleAsyncTaskExecutor-1..8`、8 个不同线程、结束后存活 0、268ms；B 唯一 `TaskExecutor`（2 线程 `biz-`）→ `biz-1`/`biz-2`、存活 2、577ms；**C 两个都不叫 `taskExecutor`、也没 `@Primary` → 静默回落 `SimpleAsyncTaskExecutor-1..8`、存活 0、153ms**，只留一句 INFO；D 两个 + `@Primary` → `pri-1`/`pri-2`）+ `app/Job`（故意不实现接口，只能 CGLIB）+ `support/Beat`；`day1-result.txt`（91 行，2 入口全 exit=0）+ `day1-spring-source.txt`（8 段源码：`AsyncAnnotationAdvisor:158-176`、`AsyncExecutionInterceptor:100-130·154-159`、`AsyncExecutionAspectSupport:162-182·227-263·273-295`、`SimpleAsyncTaskExecutor:236-247`、`CustomizableThreadCreator:160-175`）；笔记 W08 Day 1 整节（6 小节）+ 踩坑 5 条 + 面试 10 条 + 参考要点 Q1~Q3；`Spring.md` 29 → **31 题**（Q30 `@Async` 失效三种形态与三个判据 / Q31 默认执行器与「配了池还没用上」） |
 >
 > **W02 已封板（2026-11-03）**，六天全部完成。**W03 已封板（2026-11-11）**，四天全部完成。
 > **W04 已封板（2026-11-19）**，两天全部完成 —— 五个知识点全勾。
@@ -557,12 +558,28 @@ S4 传播 4 / S5 嵌套 8 / S6 隔离 11 / S7 readOnly 2。`day5-result.txt`（1
 ③ **封板时最该防的是自己的脚手架**。今天第一跑三条红，两条是断言写错（漏抄 `suspend`、`List.contains`
 当子串搜索），只有一条是结论真的需要复核 —— **断言红了先怀疑断言**。
 
-下一个时间盒（60 分钟）：**W08 Day 1 · `@Async` 从哪儿开始** ——
-① 从 `.gitkeep` 建 `w08-spring-async/`（`lib/` 沿 11 个 jar，无需新增）；
-② 先证「不生效」：`this.xxx()` 自调用、`final` 方法、同类内部调用三种形态各配一份对照；
-③ 再看「默认线程池是谁」—— 不指定 executor 时先用容器打印出真实的 `TaskExecutor` 类型
-（文档写的是 `SimpleAsyncTaskExecutor`，要实测「是不是每个任务一条新线程」），再和 W04 的 `commonPool` 对照；
-④ 把「异步 + 事务」的边界问题留到 Day 2。
-> ⚠️ 本周的坑集中在「线程换了，`ThreadLocal` 就断了」：`TransactionSynchronizationManager`
-> 和 `SecurityContext` 都是 `ThreadLocal`，跨线程一律拿不到 —— Day 2 用真库把这条量出来。
+**W08 Day 1 已完成（2026-12-07）· `@Async` 从哪儿开始**：`day1/AsyncShapes`（四种形态 + 三读数汇总表）
++ `day1/DefaultExecutor`（四组容器 × 8 任务）+ `app/Job` + `support/Beat`。
+产出 `day1-result.txt`（91 行，2 入口全 exit=0）+ `day1-spring-source.txt`（8 段源码，行号与输出对撞）。
+
+三条核心结论：① **异步的判据只有一个：方法体在哪个线程。** 耗时会被三件事骗过去 ——
+`final` 方法跑在 CGLIB 空壳上 `sleep(0)`（实测 `callMs=1`）、冷启动反而变大（第一版测出 105ms）、
+Windows 的 15.6ms 计时精度（300ms 睡成 310~330）。汇总表里 D 行 `callMs=1`、`isDone=true` 最像异步，
+实际上它同步跑在 `main` 上 —— 所以 `measure()` 一次抄四个读数：proxy / callMs / doneAtCall / 方法体线程。
+② **「配了池」不等于「池生效」。** 容器里有两个 `TaskExecutor`、又没标 `@Primary`、也没一个叫 `taskExecutor` 时，
+`getBean(TaskExecutor.class)` 抛 `NoUniqueBeanDefinition`，查找链一路失败后由 `AsyncExecutionInterceptor:158`
+兜底 `new SimpleAsyncTaskExecutor()`，只留一句 INFO（`:256-257`）；实测 8 个任务开了 8 条线程。
+**它甚至更快（153ms vs 577ms）—— 拿速度当证据会得出完全相反的结论。**
+③ **默认执行器确认是 `SimpleAsyncTaskExecutor`，而线程名本身就是类型证据。**
+`doExecute:244-247` 是一任务一 `Thread`，`CustomizableThreadCreator:173-174` 决定名字是「类短名 + 递增序号」，
+所以看到 `SimpleAsyncTaskExecutor-7` 就能反推类型，不用反射偷字段；executor 每个拦截器一个实例
+（`AsyncExecutionAspectSupport:106` 的 `SingletonSupplier`），序号跨调用连续（B 段是 `-2`，因为 warmup 占掉 1 号）。
+
+下一个时间盒（60 分钟）：**W08 Day 2 · 线程换了，原来那些东西还在不在** ——
+① 用真库量「异步方法里的事务到底在不在」：外层 `@Transactional` 提交前后各发一次异步，
+子线程里查 `TransactionSynchronizationManager.isActualTransactionActive()` 与连接绑定；
+② 三种接法各测一遍：`@Async` 写在事务方法里 / 事务方法调异步 / 异步调事务方法（这个才真开事务）；
+③ `void` 返回值的异常去哪了：`SimpleAsyncUncaughtExceptionHandler` 只打一行 error，换成 `Future` 能拿回来；
+④ `ThreadLocal` 断掉的通用形态：`RequestContextHolder` / `SecurityContext` 在子线程为 null，怎么手动传。
+> ⚠️ 结论只能写「在这个脚手架下实测」，换 `TaskDecorator` 或换连接池（`contextAwareExecutor`）行为会变。
 时间盒见 `00-plan/today.md`。

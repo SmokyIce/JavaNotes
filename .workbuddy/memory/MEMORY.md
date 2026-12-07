@@ -12,9 +12,10 @@
 
 M0 封板 10-27 → M1 封板 11-20 → M2 Spring 内核进行中：**W05 封板 11-25、W06 AOP 封板 11-30、W07 事务封板 12-07**。
 
-- **下一步：W08 Day 1 = `@Async` 从哪儿开始**（从 `.gitkeep` 建工程；先证自调用 / final / 同类内部调用三种不生效；再查默认 executor 真实类型 —— 文档说 `SimpleAsyncTaskExecutor`，必须实测）。事务 × 异步边界留 Day 2。
+- **下一步：W08 Day 2 = 线程换了，原来那些东西还在不在**（异步 + 事务边界：子线程里 `isActualTransactionActive()` 为 false、连接绑在原线程上；三种接法各测一遍；`void` 的异常去哪了）。
+- W08 Day 1（12-07）：`w08-spring-async/` 从 `.gitkeep` 建工程，`lib/` 沿 11 个 jar **无新增**。`day1/AsyncShapes`（4 形态）+ `day1/DefaultExecutor`（4 组容器 × 8 任务），`day1-result.txt` 91 行，2 入口 exit=0。
 - W07 Day1：8 个形态 8/8 + 传播 P1/P2/P3。Day2：四级别 × 五现象矩阵。Day3：NESTED 八段 + 两块电表。Day4：17 行查找规则 + 7 段运行时。Day5：`day5/BoardCheck` **60 条断言 60/60**（S1 17 / S2 12 / S3 6 / S4 4 / S5 8 / S6 11 / S7 2）。
-- 题库：Java基础 24 / Java并发 12 / Spring 29（M2 只要 6 道，已超额）。
+- 题库：Java基础 24 / Java并发 12 / Spring 31（M2 只要 6 道，已超额）。
 - 待办：w05 的 `pom.xml` 本机没 Maven、未验证；装 Maven 后和 `run.sh day5.BoardCheck` 对撞。`readOnly` 只对 H2 成立，换 MySQL 要重跑 `BoardCheck` 的 S7。
 
 ## 目录职责
@@ -49,11 +50,13 @@ M0 封板 10-27 → M1 封板 11-20 → M2 Spring 内核进行中：**W05 封板
 - **W04 线程池/CF**：顺序 核心→队列→非核心→拒绝；**队列决定 max 是否生效**；无界队列「OOM 之前一切正常」（第 176 个任务才炸）；**submit 吞异常**；CF 默认 commonPool；`allOf` 返回 null；`orTimeout` 不中断后台任务。
 - **W05 IOC/DI**：价值是「3 个调用点 → 1 个装配点」；Bean 在 `refresh()` 里造完；循环依赖差别只有三行顺序（582 造→613 暴露→619 灌）；生命周期 ①构造→②BPP.before→③@PostConstruct→④afterPropertiesSet→⑤initMethod→⑥BPP.after；**prototype 销毁 0 次**；提前创建 → `not eligible for auto-proxying` = 代理套不上 = 事务/异步必然失效；`@Autowired` 多候选按**字段名**回退；集合**不是**兜底。
 - **W06 AOP**：代理在 `wrapIfNecessary:328` 套上；`this.xxx()` 用纯 JDK 代理就能证；`within(接口)` 命中 0 且不报错；写宽到 `execution(* …pkg..*.*(..))` 会连 `@Configuration` 的 `@Bean` 方法都拦（`..` 是「零个或多个」子包）；**容器不是造代理的必要条件**；`setOrder()` 在裸 `ProxyFactory` 里白写；`toString` +1、`equals/hashCode` +0；封板 `day4/BoardCheck` 43/43。
-- **W07 事务（当前）**：**「不滚」是主动提交**（`TransactionAspectSupport:684-689` 的 else 里直接 commit），受检异常下 `begin=1 commit=1`、看着正常但数据留库里；判据只有 `DefaultTransactionAttribute:186` 一行 RuntimeException||Error；`TransactionTemplate` 对同一受检异常反而会滚（方向相反）。**传播的本质是「换不换连接」**：REQUIRED 同 conn、内层看得见外层未提交行、外层回滚内层白干；REQUIRES_NEW 换 conn、内层只看到 2 行、外层回滚带不走。**final 方法跑在 Objenesis 造的「空壳」上**（构造器没跑 → `No DataSource specified` / NPE）；`getTransaction`/`commit`/`rollback` 都是 final，装电表只能覆写 `do*` 系列。
+- **W07 事务**：**「不滚」是主动提交**（`TransactionAspectSupport:684-689` 的 else 里直接 commit），受检异常下 `begin=1 commit=1`、看着正常但数据留库里；判据只有 `DefaultTransactionAttribute:186` 一行 RuntimeException||Error；`TransactionTemplate` 对同一受检异常反而会滚（方向相反）。**传播的本质是「换不换连接」**：REQUIRED 同 conn、内层看得见外层未提交行、外层回滚内层白干；REQUIRES_NEW 换 conn、内层只看到 2 行、外层回滚带不走。**final 方法跑在 Objenesis 造的「空壳」上**（构造器没跑 → `No DataSource specified` / NPE）；`getTransaction`/`commit`/`rollback` 都是 final，装电表只能覆写 `do*` 系列。
 - **W07 注解查找（12-04）**：**四步是「方法 → 它的声明类 → 原方法 → 原声明类」，但第 2 步的 find 会顺着重写链和接口往上爬**（`AnnotationsScanner:238-252` 的 `includeInterfaces=true`）→ 注解写接口方法上、父类方法上都生效，**子类重写后父类注解也不失效**（P1/P2/P3 的 `begin` 全是 1）。两条流行说法（「必须写实现类」「重写就失效」）在 5.3 上都不成立。**唯一会丢的**：类级注解写在子类、方法继承自无参父类 —— 第 3 步问的是 `specificMethod.getDeclaringClass()`（I 段 `null`），运行时**连代理都不造**（P4 `begin=0`，数据 autocommit 落地）。非 public 一票否决（`publicMethodsOnly` 默认 true，**:79-80**，且 5.3 无 setter）。`readOnly`：电表序列 `setReadOnly(true)→setAutoCommit(false)→setAutoCommit(true)→setReadOnly(false)`，**指令下发了但 H2 2.2.224 不记也不拦** → 只对 H2 成立。
 - **W07 嵌套（12-03）**：**`NESTED` 在事务管理器那层什么都没干** —— `begin=1 commit=1 rollback=0`，内层「提交」是 `releaseSavepoint`（`processCommit:732`）、「回滚」是 `rollback(savepoint)`（`processRollback:826`），`doCommit`/`doRollback` 一次都不调；光看管理器电表它和「没调过内层」长得一样，必须往 JDBC 层装第二块表。**外层能继续提交是因为没挂 rollback-only**：保存点分支命中后直接 return，走不到 `:845` 的 `doSetRollbackOnly`（换成 REQUIRED 就挂上，catch 住也照样 `UnexpectedRollbackException`）。**保存点是断点不是保护罩**：内层成功就 release，外层一炸 `rollback()` 一路到底（S2 只剩 `[1,2]`）。NESTED 与 REQUIRES_NEW 结果可完全一样（都 `[1,2,11,12]`），代价是 `begin 1 vs 2` + `suspend 0 vs 1` + 同 conn vs `conn#2`。**`nestedTransactionAllowed` 默认是开的**（抽象基类 `:120` false，`DataSourceTransactionManager:136` 构造器 true）—— 查默认值要看手上这个类。`NOT_SUPPORTED` 不报错、挂起后用 autocommit 连接跑（46 当场落地，`commit` 计数 0），比 `NEVER` 危险。
 - **W07 隔离（12-02）**：H2 2.2.224 实测矩阵 —— 脏读只在 RU 发生（RU 没被降级，读到未提交 999）；不可重复读 / 幻读 / 丢失更新在 RC 全发生、RR 起全挡（H2 的 RR 是快照，不是 MySQL 的间隙锁）；**写偏斜四个级别全没挡**（各改一行，写写冲突检测不到，最终总额 -100）。级别调高的代价在写：RC 覆盖成功（丢失更新），RR/SER 抛 `40001 Deadlock detected`（其实是并发写冲突）→ 真实成本是「写要能重试」。`isolation` 落点：模板 RR 连接 2→4→2、注解 SER 连接 8；**内层写级别静默无效**（`:493` 第三个参数 false，不进 doBegin），开 `validateExistingTransaction` 才抛（消息含 `(unknown)`，因线程变量为 null）。默认级别 = 「不下指令」，不设也不还原。
 - **W07 封板（12-07）**：`day5/BoardCheck` **60 条断言 60/60**（S1 属性 17 / S2 运行时 12 / S3 失效 6 / S4 传播 4 / S5 嵌套 8 / S6 隔离 11 / S7 readOnly 2），`exit=0`、连跑三遍一致。断言写法上把「是不是代理 + 计数 + 库里那行」三样绑在一起，才分得清「属性没读出来」和「代理有问题」（P4 必须同时断言 `begin=0` 且 `isAopProxy=false`）。
+- **W08 异步（12-07）**：**异步只有一个判据 —— 方法体在哪个线程**；耗时会被三件事骗：`final` 方法跑在 CGLIB 空壳上（`this.cost` 是 0，`sleep(0)` 让 `callMs=1ms`、`isDone=true`）、冷启动（首次 105ms）、Windows 15.6ms 计时精度（300ms 睡成 310~330）。`AsyncShapes` 汇总四行：A 没开 `@EnableAsync` → `proxy=false`；B 外部调用 → `callMs=0` + `isDone=false` + 线程 `SimpleAsyncTaskExecutor-2`；C 自调用 → `callMs≈300`、线程 main，方法体里 `isAopProxy(this)=false`；D final → `callMs=1`、线程仍 main。**「配了池」≠「池生效」**：多个 `TaskExecutor` 又没 `@Primary`、也没一个叫 `taskExecutor` 时，`getBean(TaskExecutor.class)` → `NoUniqueBeanDefinition`，一路失败后 `AsyncExecutionInterceptor:158` 兜底 `new SimpleAsyncTaskExecutor()`，只留一句 INFO（`:256-257`）；实测 8 任务开 8 条线程且**更快**（153 vs 577ms）。默认执行器确认是 `SimpleAsyncTaskExecutor`（`doExecute:244-247` 一任务一 Thread），**线程名 = 类短名 + 递增序号**（`CustomizableThreadCreator:173-174`）→ 看名字就能反推类型；executor 每个拦截器一个实例（`:106` `SingletonSupplier`），序号跨调用连续。
+
 
 ## 工作方式的硬教训（每条踩过两次以上）
 
@@ -64,6 +67,9 @@ M0 封板 10-27 → M1 封板 11-20 → M2 Spring 内核进行中：**W05 封板
 - 靠概率的实验不能当结论；**并发实验先让人睡着再发生事件**；`join`/`wait`/IO 不许写在 `synchronized` 里。
 - 自旋上限必须远大于等待时间；可见性三件套：线程握手 + 循环体无方法调用 + 先让目标线程被编译。
 - **静态计数器不归零，后一段就替前一段付账**。
+- **「耗时」不能当「异步成功」的证据**：空壳上的 `sleep(0)`、冷启动、系统计时精度（Windows 15.6ms）都能让耗时看着像 0；判据只能是**方法体在哪个线程**。同理，速度变快也可能是「池没生效、压根没限流」。
+- **配了中间件不等于生效**：Spring 的默认 executor / 默认隔离级别 / 默认传播，失败时都只留一句 INFO 或 WARN 然后照常跑。看到「配置齐全但行为不对」，先把「查找链」逐岔口走一遍。
+- **长表格行做替换，`old_string` 必须带整行边界**（12-02 栽过，今天在 MILESTONES 又栽一次：把 W07 Day 5 那行的开头换成了新行，正文悬空）。改完立刻用 `grep -n` 看首尾几行。
 - 复制粘贴的函数签名最容易留下（方法体返回 Throwable、签名还是上下文类型）。
 - 收集多个编译错误要按 javac 阶段拆文件（attribution 报错会让 flow 整段跳过）。
 - `catch (OutOfMemoryError)` 里不能直接 printf（二次 OOM），先预留内存。

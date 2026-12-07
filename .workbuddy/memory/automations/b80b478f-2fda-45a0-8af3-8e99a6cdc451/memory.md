@@ -465,3 +465,19 @@
   `Trace` 每行带时间戳永远等不到。→ **断言红了先怀疑断言**。
 - 口径提醒：S6 的隔离结论仍只对 H2 2.2.224 成立；封板表末尾留了 `[TODO]` 行（换 MySQL 重跑 S7），
   它不是断言，别改成绿油油的通用结论。
+
+## 2026-12-07（第二十七次执行 · W08 Day 1 `@Async`）
+- 开工回归：清空重编 w07（22 文件 / 73 class，major 61）+ 跑 8 个入口，行数 49/76/50/61/41/170/142/81 与 12-04 一致、
+  `day5/BoardCheck` 60/60 → **无中断代码**；`02-code` 只剩 `w08-` 起的 `.gitkeep`，今天从 `.gitkeep` 建 `w08-spring-async/`。
+  注意：本次与第二十六次是**同一天**（上午 W07 封板，09:30 W08 Day 1），不涉及补课。
+- 推进 W08 Day 1：`lib/` 沿 W07 的 11 个 jar（**无新增**）；新建 `day1/AsyncShapes`（4 形态 + 三读数汇总表）、
+  `day1/DefaultExecutor`（4 组容器 × 8 任务）、`app/Job`（不实现接口 → 只能 CGLIB）、`support/Beat`。
+  产出 `day1-result.txt`（91 行，2 入口 exit=0）+ `day1-spring-source.txt`（8 段源码）。
+- 三条结论：① 异步唯一判据是「方法体在哪个线程」（耗时被空壳 `sleep(0)`、冷启动、15.6ms 精度骗）；
+  ② 多个 `TaskExecutor` 又没 `@Primary`/没叫 `taskExecutor` → 静默回落 `SimpleAsyncTaskExecutor`（8 任务 8 线程，还更快）；
+  ③ 默认执行器是 `SimpleAsyncTaskExecutor`，线程名 = 类短名 + 序号，可直接反推类型。
+- 同步：W08 笔记（Day 1 整节 6 小节 + 踩坑 5 + 面试 10 + 参考要点 Q1~Q3 + 勾前三格）、工程 README、
+  `Spring.md` 29 → 31、`today.md`、`MILESTONES.md`（进展行 + Day 1 段 + 下一时间盒）、`MEMORY.md`、`2026-12-07.md`。
+- 下次起点：**W08 Day 2 = 异步 + 事务边界**（子线程 `isActualTransactionActive()` 为 false；三种接法；`void` 的异常去向）。
+- 本次坑：① 改 MILESTONES 表格行时 `old_string` 只截了行首，把 W07 Day 5 那行拆断（12-02 同款复发）→ 用脚本按锚点修复，
+  以后长表格行必须带整行边界；② `MEMORY.md` 已 18 KB，下次执行顺手机压一次。

@@ -15,6 +15,7 @@
 > W07 Day 1 补 Q19 / Q20 / Q21（受检异常为什么主动提交 / 传播的本质是换连接 / `final` 方法跑在空壳上）。
 > W07 Day 2 补 Q22 / Q23（四级别到底差在哪 / `isolation` 写了没生效的四种情况）。
 > W07 Day 3 补 Q24 / Q25（`NESTED` 怎么实现、怎么和 `REQUIRES_NEW` 选 / 四种「不干活」的传播各差在哪）。
+> W08 Day 1 补 Q30 / Q31（`@Async` 失效的三种形态与三个判据 / 默认执行器是谁、为什么配了池还没用上）。
 > 「项目案例」是按常见场景写的**讲稿模板**，细节和数字换成自己项目里的真实版本再背。
 
 ## 题目
@@ -1434,3 +1435,99 @@ REQUIRES_NEW 同场景    2       1         1        1             0        0   
 
 **落点：** 能背出结论不算会；能说出「这个结论用哪块表、哪两个读数证出来的」才算。
 凡是「换不换连接」「滚到哪一层」这类问题，答案都在计数器的差值里。
+
+---
+
+### 30. `@Async` 不生效有几种情况？线上怎么一眼判断是哪一种？
+
+**我的回答（自己的话）：**
+
+先给判据，再说形态 —— 因为「异步没生效」最坑的地方就是**症状一样、断点不同**。
+
+**三个判据，缺一个就可能得出反向结论：**
+
+| 判据 | 怎么看 | 能测出什么 |
+| :--- | :--- | :--- |
+| 引用是不是代理 | `AopUtils.isAopProxy(bean)` | 容器有没有装后处理器 |
+| 调用方多久拿到控制权 | `callMs`：≈0 还是 ≈300 | 活有没有被交出去 |
+| 方法体在哪个线程 | 方法体里 `Thread.currentThread().getName()` | **唯一不会说谎的判据** |
+
+**三种形态（实测，`w08/day1/AsyncShapes`）：**
+
+```text
+case          proxy    callMs   done?   方法体线程                判定
+A no-enable   false    322      true    main                      同步跑完（没换线程）
+B external    true     0        false   SimpleAsyncTaskExecutor-2 真异步（换了线程）
+C self-call   true     314      true    main                      同步跑完（没换线程）
+D final       true     1        true    main                      同步跑完（没换线程）
+```
+
+1. **容器层面**：忘写 `@EnableAsync`。注解退化成注释，`proxy=false` 是最早暴露的一格。
+2. **引用层面**：`this.xxx()` 自调用。外面拿的是代理，方法体里 `AopUtils.isAopProxy(this)` 却是 `false`
+   —— 同一个对象，从里面看是真身。
+3. **方法层面**：`final` 方法。CGLIB 靠覆写工作，final 覆写不了，拦截器没地方挂。
+
+第三种最容易看错：它 `callMs=1ms`、`isDone=true`，看着比真异步还干净。
+原因是它跑在 Objenesis 造的空壳上，构造器没跑，`this.cost` 读到 **0**，于是「睡 0ms」冒充成「异步成功」。
+**所以判据必须是线程名，不是耗时。**
+
+**面试官可能追问：**
+
+- 「耗时为什么不能当判据？」——三个东西都能让它变 0：空壳上的 `sleep(0)`、冷启动反而让它变大（实测第一次 105ms）、
+  Windows 的 15.6ms 计时精度让 300ms 睡成 310~330。线程名不受这些影响。
+- 「`@Async` 和 `@Transactional` 一起用，事务还在吗？」——不在。事务的连接挂在当前线程上，
+  换线程那边 `TransactionSynchronizationManager` 是空的，等于没有事务。
+- 「`void` 返回值失败了怎么办？」——异常传不回调用方，只能靠 `AsyncUncaughtExceptionHandler`
+  （默认实现只打一行 error），所以关键任务别用 `void`。
+
+**项目里的实际案例：**
+
+> 讲稿模板：一个「发短信」的方法标了 `@Async`，压测时发现接口 RT 没降。查三件事：
+> Bean 是不是代理（是）、方法是不是从同类里调的（是，`this.sendSms()`）→ 改成注入自身代理或拆到另一个 Bean，
+> RT 立刻从 300ms 掉到 5ms。落点：**判断异步看线程名，看耗时会被空壳和冷启动骗。**
+
+---
+
+### 31. 不指定 executor 时用的是什么？为什么「配了线程池」还可能没生效？
+
+**我的回答（自己的话）：**
+
+默认是 `SimpleAsyncTaskExecutor`：`AsyncExecutionInterceptor:158` 在找不到执行器时直接 `new` 一个。
+它的 `doExecute:244-247` 就是 `new Thread(task)` + `start()` —— **一个任务一条线程，没有池，没有上限，跑完就死**。
+
+线程名本身就是证据：`CustomizableThreadCreator:173-174` 用的是「类短名 + 递增序号」，
+所以看到 `SimpleAsyncTaskExecutor-7` 就知道是谁在干活，不用反射去偷字段。
+
+实测（8 个任务，每个 120ms）：
+
+| 容器里有什么 | 用到的线程 | 结束后存活 | 总耗时 |
+| :--- | :--- | --: | --: |
+| 没有 `TaskExecutor` | `SimpleAsyncTaskExecutor-1..8`（8 个不同线程） | 0 | 268ms |
+| 一个 `ThreadPoolTaskExecutor`（2 线程 `biz-`） | `biz-1`、`biz-2` | 2 | 577ms |
+| 两个 `TaskExecutor`，都没叫 `taskExecutor`、也没 `@Primary` | `SimpleAsyncTaskExecutor-1..8` | 0 | 153ms |
+| 两个 + 一个 `@Primary` | `pri-1`、`pri-2` | 2 | 550ms |
+
+第三行是重点：**配了池，不等于池被用上了。** 查找顺序写死在 `AsyncExecutionAspectSupport:227-263`：
+
+1. `getBean(TaskExecutor.class)`（`:233`）—— 有多个候选就抛 `NoUniqueBeanDefinitionException`；
+2. `getBean("taskExecutor", Executor.class)`（`:239`）—— 名字不对就再失败；
+3. 都失败 → 返回 `null` → 兜底 `new SimpleAsyncTaskExecutor()`。
+
+第 2、3 步只留一句 INFO（`:256-257`），不抛异常、功能照跑，所以线上极难发现。
+更反直觉的是它看起来「更快」（153ms vs 577ms），因为压根没限流 —— **拿速度当证据会得出相反的结论**。
+
+**面试官可能追问：**
+
+- 「默认池和 `CompletableFuture` 的默认池差在哪？」——`CompletableFuture` 用共享的 `ForkJoinPool.commonPool()`，
+  并行度是 CPU 核数 - 1，线程常驻；`@Async` 的默认恰恰相反：不共享、不池化、无上限。
+  同样是「异步」，默认值一个抠一个放。
+- 「不配会出什么事？」——一个万次循环就是一万条线程，轻则线程创建把 CPU 吃满，
+  重则 `OutOfMemoryError: unable to create native thread`。
+- 「怎么让指定的那个生效？」——`@Primary`，或者把 Bean 起名 `taskExecutor`（含别名），
+  或者直接在 `@Async("名字")` 上写限定符（`determineAsyncExecutor:167-170` 会先按名字找）。
+
+**项目里的实际案例：**
+
+> 讲稿模板：项目里有两个 `TaskExecutor`（一个给定时任务、一个给消息推送），都没标 `@Primary`。
+> 结果 `@Async` 全部回落成 `SimpleAsyncTaskExecutor`，QPS 一上来线程数飙到四位数，
+> 监控上看到 `SimpleAsyncTaskExecutor-2341` 这种线程名才定位到。落点：**多执行器必须有一个 `@Primary`。**

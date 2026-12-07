@@ -1,0 +1,91 @@
+##### W08 Day 1 · 实测快照（JDK 17.0.12 + Spring 5.3.39 + Windows）
+##### 生成命令：java -Dsun.stdout.encoding=UTF-8 -cp "out;lib/*" <类名>
+
+==================== 1. AsyncShapes：四种形态，谁会真的换线程 ====================
+══ W08 Day 1 · A 四种形态：谁会真的换线程 ══
+调用线程（main）：main；方法体固定睡 300ms
+
+
+──────── A · 没开 @EnableAsync：注解只是注释 ────────
+  833ms  A              [main                      ] 方法体开始，睡 300ms
+ 1151ms  A              [main                      ] 方法体结束
+ 1160ms  A no-enable    [main                      ] 调用方拿到 future，用时 322ms，此刻 isDone=true
+
+
+──────── B · 外部调用（对照）：调用即返回，活干在别的线程 ────────
+12月 07, 2026 9:39:37 上午 org.springframework.aop.interceptor.AsyncExecutionAspectSupport getDefaultExecutor
+信息: No task executor bean found for async processing: no bean of type TaskExecutor and no bean named 'taskExecutor' either
+ 1743ms  B              [SimpleAsyncTaskExecutor-2 ] 方法体开始，睡 300ms
+ 2061ms  B              [SimpleAsyncTaskExecutor-2 ] 方法体结束
+ 2067ms  B external     [main                      ] 调用方拿到 future，用时 0ms，此刻 isDone=false
+
+    bean 的类型判断：isAopProxy=true  isCglibProxy=true
+
+──────── C · 同类内部调用 this.fast()：代理就在手上，但进不去 ────────
+ 2099ms  C              [main                      ] 外部方法（无注解）开始，this 是不是代理：false
+ 2100ms  C/self         [main                      ] 方法体开始，睡 300ms
+ 2407ms  C/self         [main                      ] 方法体结束
+ 2410ms  C              [main                      ] 外部方法已经把 this.fast() 调完了
+ 2411ms  C self-call    [main                      ] 调用方拿到 future，用时 314ms，此刻 isDone=true
+
+
+──────── D · final 方法 + @Async：耗时 0ms，但没有换线程 ────────
+ 2431ms  D              [main                      ] final 方法体开始，this.cost = 0（空壳上的默认值）
+ 2431ms  D              [main                      ] 方法体开始，睡 0ms
+ 2431ms  D              [main                      ] 方法体结束
+ 2432ms  D final        [main                      ] 调用方拿到 future，用时 1ms，此刻 isDone=true
+
+
+──────── 汇总：三个读数放在一起才说明问题 ────────
+case          proxy    callMs   done?   方法体线程                判定
+A no-enable   false    322      true    main                      同步跑完（没换线程）
+B external    true     0        false   SimpleAsyncTaskExecutor-2 真异步（换了线程）
+C self-call   true     314      true    main                      同步跑完（没换线程）
+D final       true     1        true    main                      同步跑完（没换线程）
+
+D 行是最容易看错的一行：callMs≈0 通常被当成「异步生效」，
+其实它是 final 方法跑在 CGLIB 空壳上、this.cost 读到 0 造成的。
+
+B 段的方法体线程是 -2 而不是 -1：前面 warmup 已经用掉 1 号。
+序号跨调用连续，说明 executor 是「每个拦截器一个实例、缓存起来复用」
+（AsyncExecutionAspectSupport:106 的 SingletonSupplier）。
+
+==================== 2. DefaultExecutor：不指定 executor 时活交给谁 ====================
+══ W08 Day 1 · B 默认执行器到底是谁 ══
+每组都提交 8 个任务（每个睡 120ms），看线程名与线程数
+
+
+──────── A 没有 TaskExecutor bean ────────
+12月 07, 2026 9:39:39 上午 org.springframework.aop.interceptor.AsyncExecutionAspectSupport getDefaultExecutor
+信息: No task executor bean found for async processing: no bean of type TaskExecutor and no bean named 'taskExecutor' either
+  提交 8 个任务用时 109ms（首组含类加载与建线程，别拿它当判据）
+  8 个任务全部执行完用时 268ms
+  用到的不同线程数：8 → [SimpleAsyncTaskExecutor-1, SimpleAsyncTaskExecutor-2, SimpleAsyncTaskExecutor-3, SimpleAsyncTaskExecutor-4, SimpleAsyncTaskExecutor-5, SimpleAsyncTaskExecutor-6, SimpleAsyncTaskExecutor-7, SimpleAsyncTaskExecutor-8]
+  结束后还活着、名字以 SimpleAsyncTaskExecutor- 开头的线程：0
+
+
+──────── B 唯一 TaskExecutor（biz-，2 线程） ────────
+  提交 8 个任务用时 1ms（首组含类加载与建线程，别拿它当判据）
+  8 个任务全部执行完用时 577ms
+  用到的不同线程数：2 → [biz-1, biz-2]
+  结束后还活着、名字以 biz- 开头的线程：2
+
+
+──────── C 两个 TaskExecutor，都没叫 taskExecutor ────────
+12月 07, 2026 9:39:40 上午 org.springframework.aop.interceptor.AsyncExecutionAspectSupport getDefaultExecutor
+信息: More than one TaskExecutor bean found within the context, and none is named 'taskExecutor'. Mark one of them as primary or name it 'taskExecutor' (possibly as an alias) in order to use it for async processing: [poolA, poolB]
+  提交 8 个任务用时 4ms（首组含类加载与建线程，别拿它当判据）
+  8 个任务全部执行完用时 153ms
+  用到的不同线程数：8 → [SimpleAsyncTaskExecutor-1, SimpleAsyncTaskExecutor-2, SimpleAsyncTaskExecutor-3, SimpleAsyncTaskExecutor-4, SimpleAsyncTaskExecutor-5, SimpleAsyncTaskExecutor-6, SimpleAsyncTaskExecutor-7, SimpleAsyncTaskExecutor-8]
+  结束后还活着、名字以 SimpleAsyncTaskExecutor- 开头的线程：0
+
+
+──────── D 两个 TaskExecutor，其中一个 @Primary ────────
+  提交 8 个任务用时 0ms（首组含类加载与建线程，别拿它当判据）
+  8 个任务全部执行完用时 550ms
+  用到的不同线程数：2 → [pri-1, pri-2]
+  结束后还活着、名字以 pri- 开头的线程：2
+
+结论口径：
+  A/C 的线程名以 SimpleAsyncTaskExecutor- 开头 → 无池，一个任务一条线程，序号 1..8
+  B/D 只有 2 个线程名 → 线程被复用，8 个任务分 4 批跑完
