@@ -35,6 +35,7 @@ export PATH="/c/Program Files/Java/jdk-17/bin:$PATH"   # 必须先固定 17
 ./run.sh NestedTx            # Day 3：NESTED（保存点）+ 三种「拒绝型」传播
 ./run.sh AttributeLookup     # Day 4：只查属性，不开事务也不碰库
 ./run.sh ProxyLookup         # Day 4：放进真容器，JDK / CGLIB 两种代理各跑一遍
+./run.sh BoardCheck          # Day 5：封板自检 60 条断言，任一条不成立即 exit=1
 ```
 
 > **为什么是 H2 而不是 MySQL**：这一周要验的是「事务边界」，不是「锁」。
@@ -76,6 +77,8 @@ w07-spring-transaction/
 │   └── support/
 │       ├── Attr.java                属性压成一行 + 按显示宽度补空格的 pad()
 │       └── RoMeter.java             包 DataSource，记账 setReadOnly / setAutoCommit 的调用序列
+├── src/main/java/com/newt/java48/w07/day5/
+│   └── BoardCheck.java              封板自检：60 条断言（S1~S7），FAIL 即 exit=1
 ├── day1-result.txt                  三个入口的完整输出（185 行）
 ├── day1-spring-source.txt           11 段源码对照（行号与输出对撞）
 ├── day2-result.txt                  两个入口的完整输出（111 行）
@@ -83,7 +86,9 @@ w07-spring-transaction/
 ├── day3-result.txt                  一个入口的完整输出（177 行，8 个 case + 汇总表）
 ├── day3-spring-source.txt           8 段源码对照（保存点从打上到释放的整条链）
 ├── day4-result.txt                  两个入口的完整输出（233 行，17 行属性表 + 7 段运行时）
-└── day4-spring-source.txt           6 段源码对照（查找四步 / find 语义 / 开关 / readOnly 落点）
+├── day4-spring-source.txt           6 段源码对照（查找四步 / find 语义 / 开关 / readOnly 落点）
+├── day5-result.txt                  封板自检的完整输出（146 行，60 条断言全绿）
+└── (Day 5 没有新增源码对照 —— 断言里引用的行号都来自前四天那五份 source 文件)
 ```
 
 ## 三、Day 1 做了三段实验
@@ -386,7 +391,35 @@ setReadOnly(true) -> setAutoCommit(false) -> setAutoCommit(true) -> setReadOnly(
 **这条结论不能搬到 MySQL。** MySQL 的只读事务是真会拒绝写的，换库必须重测。
 笔记里凡是涉及 `readOnly` 的地方都只写「H2 上实测无效」，不写成通用结论。
 
-## 七、这一周的坑
+## 七、Day 5 封板：把四天的结论写成 60 条断言
+
+`day5/BoardCheck` 不产生新知识，只把口述过的结论钉住。任一条不成立就 `exit=1`：
+
+```text
+段            条数  断言什么
+S1 属性查找     17  注解写在方法 / 类 / 接口 / 父类 / 三种非 public 上，读出来是什么
+S2 运行时       12  读出来之后有没有开事务（begin + 是不是代理 + 库里有没有那行）
+S3 失效形态      6  三个 0 次 + 受检异常「进了也照样提交」
+S4 传播          4  判据只有 begin 的次数和 suspend
+S5 嵌套          8  管理器层空转、动作全在 JDBC 层；关掉开关的报错原文
+S6 隔离         11  四级别 × 五现象 + isolation 最终落到哪条连接
+S7 readOnly      2  指令下发了、H2 不认
+```
+
+实测 **60 / 60**、`exit=0`、连跑三遍结果一致（`day5-result.txt` 146 行）。
+
+写断言时踩的两个坑，都在**自己的脚手架**里，不在被测对象里：
+
+1. **`invoke()` 漏抄了 `r.suspend = tm.suspendCount`**。电表本身数对了（`doSuspend` 确实进 1 次），
+   抄进结果对象时漏一行，于是两条 `REQUIRES_NEW` 断言报 FAIL，而同一段的 `begin=2`、库里 `[1, 2, 22]` 全对。
+   拿 `Propagation` 单独跑一遍才确认是断言写错 —— **断言失败先怀疑断言**。
+2. **`List.contains("...")` 不是子串匹配**。`Trace` 每一行前面带毫秒时间戳，
+   用 `contains` 找 `conn.readOnly=false` 永远等不到；要 `stream().anyMatch(l -> l.contains(...))`。
+
+> 封板表最后留了一行 `[TODO]`：**readOnly 只对 H2 成立，换 MySQL 必须重跑 S7**。
+> 它不是断言，是提醒 —— 写成一条绿色结论，下一个人换库就会当通用规律用。
+
+## 八、这一周的坑
 
 1. **`getTransaction` / `commit` / `rollback` 都是 `final`**，想给事务管理器装电表只能覆写 protected 的
    `doGetTransaction` / `doBegin` / `doCommit` / `doRollback` / `doSuspend` / `doResume`。
@@ -431,11 +464,12 @@ setReadOnly(true) -> setAutoCommit(false) -> setAutoCommit(true) -> setReadOnly(
 18. **`readOnly` 的效果依库而定**：H2 2.2.224 收下 `setReadOnly(true)` 既不抛也不记，写也不拦。
     这一周所有关于 `readOnly` 的结论都只对 H2 成立，换库必须重测。
 
-## 八、待办
+## 九、待办
 
 - [x] **Day 2：事务隔离**（2026-12-02）—— 四级别 × 五现象跑出矩阵，顺带把 `isolation` 的落点钉到源码行号
 - [x] **Day 3：`PROPAGATION_NESTED`（savepoint）**（2026-12-03）—— 八段实验 + 两块电表，
       把「内层提交 = releaseSavepoint」「内层回滚 = rollback(savepoint)」钉到源码行号
 - [x] **Day 4：`@Transactional` 打在类上 / 接口上 / 父类方法上**的三种读法（2026-12-04）——
       17 行查找规则全部对撞源码，其中 5 行推翻了「写在实现类上才算」「子类重写就失效」两条流传说法
-- [ ] **Day 5：只读事务 `readOnly=true` 到底省了什么** + W07 封板（照 W05/W06 写成断言）
+- [x] **Day 5：W07 封板**（2026-12-07）—— `day5/BoardCheck` 60 条断言，60/60；
+      `readOnly` 那条单独标了「换 MySQL 待复验」

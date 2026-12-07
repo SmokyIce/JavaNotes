@@ -1369,3 +1369,68 @@ setReadOnly(true) -> setAutoCommit(false) -> setAutoCommit(true) -> setReadOnly(
   这两个混在一起，就会得出「Spring 没设置」这种错误结论。
 
 **落点：** 「只读」在不同数据库上语义不同，**凡是涉及只读、隔离、锁的结论，都必须带库名和版本**。
+### 28. 线上说「事务没生效」，5 分钟内怎么定位到是哪一段断的？
+
+**一句话：这条链只有四段，按「引用是不是代理 → 属性读没读出来 → 异常认不认 → 滚的时候换不换连接」顺着查，每段都有可观察的读数。**
+
+| 段 | 断掉的样子 | 怎么确认（不用改代码） |
+| :--- | :--- | :--- |
+| ① 引用不是代理 | 自调用 `this.xxx()`、方法非 public、`final` 方法 | 断点里看 `AopUtils.isAopProxy(bean)`；自调用那层 `ask=0` |
+| ② 属性一条没读出来 | 类级注解写在子类、方法继承自父类 | 容器里那个 Bean **根本不是代理**（`begin=0`，数据 autocommit 当场落地） |
+| ③ 进了但不滚 | 受检异常 + 默认注解 | `begin=1 commit=1`，日志一切正常，数据却在库里 |
+| ④ 滚不到对方 | 传播选错（内层 `REQUIRED` 想独立） | 内层失败后外层提交抛 `UnexpectedRollbackException`；或内层改动被外层带走 |
+
+三段最容易误判的地方：
+
+1. **「有代理」不等于「事务生效」**。`final` 方法能在代理对象上被调用，但走不到拦截器；
+   更狠的是 CGLIB 下它跑在 Objenesis 造的**空壳**上，读注入字段直接
+   `IllegalArgumentException: No DataSource specified`。
+2. **「没报错」不等于「提交了」**。`NOT_SUPPORTED` 不报错，用 autocommit 连接跑，
+   `commit` 计数是 0，数据却当场落地（实测库里多出 46）。
+3. **「catch 住了」不等于「能继续」**。参与型内层失败会挂 rollback-only 标记，
+   外层 catch 住也改不了，提交那一刻才炸。
+
+**面试官可能追问：**
+
+- 「没有电表怎么判断？」——看三样：Bean 是不是代理、异常类型、库里有没有那行。
+  电表只是把「猜」变成「数」，线上拿不到电表时，这三样仍然是唯一可靠的证据。
+- 「为什么先看代理，不先看数据库？」——数据库只会执行收到的 SQL。事务边界错了，
+  语句本身完全正确，日志里也一切正常，所以从数据库那头查起一定查不到。
+
+**落点：** 事务问题的排查顺序是固定的：**引用 → 属性 → 异常 → 传播**。
+顺序反了，就会在「数据库是不是没提交」上浪费半天。
+
+### 29. 你怎么证明「`NESTED` 没换连接」这种结论，而不是背下来的？
+
+**一句话：装电表。给事务管理器和连接各装一块，数物理动作，再看两个读数对不对得上。**
+
+`NESTED` 这个例子特别典型，因为它**在管理器那层几乎没有痕迹**：
+
+```text
+                  begin  commit  rollback  suspend   setSavepoint  release  rollback(sp)   库里 id
+NESTED 内层炸          1       1         0        0             1        1             1   [1,2,11,12]
+REQUIRES_NEW 同场景    2       1         1        1             0        0             0   [1,2,11,12]
+```
+
+两行**最终数据完全一样**，只有读数不同。所以「结果对不对」根本分辨不出这两种传播 ——
+必须看 `begin` 是 1 还是 2、`suspend` 有没有、JDBC 层有没有保存点。
+
+三块电表的落点：
+
+- `CountingTxManager`：覆写 `doGetTransaction` / `doBegin` / `doCommit` / `doRollback` / `doSuspend` / `doResume`。
+  **注意 `getTransaction` / `commit` / `rollback` 是 final，覆写不了** —— Spring 不让人在这三个入口做手脚。
+- `SavepointMeter`：把 `DataSource` 包一层，数 `setSavepoint` / `releaseSavepoint` / `rollback(Savepoint)`。
+- `RoMeter`：数 `setReadOnly` / `setAutoCommit` 的调用序列，用来分清「没下发」和「下发了库不认」。
+
+最后把结论写成断言（`BoardCheck` 60 条，跑一遍 `exit=0`），换 Spring 版本时它会替你报警。
+
+**面试官可能追问：**
+
+- 「你自己写的电表会不会骗人？」——会，这一周就栽了两次：一次是抄结果时漏了 `suspend` 字段，
+  一次是拿 `List.contains` 当子串搜索。两次都伪装成「结论不成立」。
+  **所以断言红了先怀疑断言，再怀疑结论。**
+- 「为什么不直接看日志？」——日志是自述。`begin=1 commit=1` 这种读数才是物理动作的次数；
+  日志里写「事务已回滚」，跟真的 `rollback()` 调没调用是两件事。
+
+**落点：** 能背出结论不算会；能说出「这个结论用哪块表、哪两个读数证出来的」才算。
+凡是「换不换连接」「滚到哪一层」这类问题，答案都在计数器的差值里。

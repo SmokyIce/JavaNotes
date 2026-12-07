@@ -1,0 +1,146 @@
+W07 封板自检 · Spring 5.3.39 / JDK 17.0.12
+H2 2.2.224 内存库；每条断言都跑真容器 / 真连接，不看「自述」
+
+=== S1 属性查找（Day 4）：17 种摆法，注解到底会不会被读出来 ===
+    属性源 = AnnotationTransactionAttributeSource（publicMethodsOnly=true）
+    ✓ A 方法上有注解   MethodOnly#pay @ MethodOnly → REQUIRED/ro=false（预期 REQUIRED/ro=false）
+    ✓ B 类上有注解   ClassOnly#pay @ ClassOnly → REQUIRED/ro=false（预期 REQUIRED/ro=false）
+    ✓ C 类上只读 + 方法上默认   ClassReadOnly#pay @ ClassReadOnly → REQUIRED/ro=false（预期 REQUIRED/ro=false）
+    ✓ D1 method=接口方法（JDK 代理传的就是它）   Api#pay @ ImplNoAnno → REQUIRED/ro=false（预期 REQUIRED/ro=false）
+    ✓ D2 method=实现方法（CGLIB 传的就是它）   ImplNoAnno#pay @ ImplNoAnno → REQUIRED/ro=false（预期 REQUIRED/ro=false）
+    ✓ E 接口方法读写 vs 实现类类级只读   Api#pay @ ImplClassReadOnly → REQUIRED/ro=false（预期 REQUIRED/ro=false）
+    ✓ F 接口方法只读 vs 实现方法 REQUIRES_NEW   Api2#pay @ ImplOverridesAttr → REQUIRES_NEW/ro=false（预期 REQUIRES_NEW/ro=false）
+    ✓ G 父类方法有注解，子类不重写   Base#pay @ ChildInherits → REQUIRED/ro=false（预期 REQUIRED/ro=false）
+    ✓ H1 子类重写、自己不写注解   ChildOverrides#pay @ ChildOverrides → REQUIRED/ro=false（预期 REQUIRED/ro=false）
+    ✓ H2 子类重写并调 super   ChildOverridesCallsSuper#pay @ ChildOverridesCallsSuper → REQUIRED/ro=false（预期 REQUIRED/ro=false）
+    ✓ I 类级写在子类、方法继承自无注解父类   PlainBase#pay @ ChildClassAnnotated → null（预期 null）
+    ✓ I2 类级写在父类、方法也在父类   ClassAnnotatedBase#pay @ ChildInheritsClassAnnotated → REQUIRED/ro=false（预期 REQUIRED/ro=false）
+    ✓ J1 protected 方法   Guarded#pay @ Guarded → null（预期 null）
+    ✓ J2 包级私有方法   Guarded#packagePay @ Guarded → null（预期 null）
+    ✓ J3 private 方法   Guarded#privatePay @ Guarded → null（预期 null）
+    ✓ K 关掉闸门后再查 protected   Guarded#pay @ Guarded → REQUIRED/ro=false（预期 REQUIRED/ro=false）
+    ✓ L 关掉闸门后再查 private（查得到 ≠ 拦得到）   Guarded#privatePay @ Guarded → REQUIRED/ro=false（预期 REQUIRED/ro=false）
+=== S2 运行时（Day 4）：读出来之后有没有开事务 ===
+    ✓ P1 JDK 代理 + 注解写在接口方法上 → begin=1   begin=1
+    ✓ P1 那一行数据落了库（有事务）   ids=[1, 2, 51]
+    ✓ P2 CGLIB 代理 + 同一个实现类 → begin=1（CGLIB 也读得到接口注解）   begin=1
+    ✓ P3 父类方法有注解、子类重写 → begin=1（父类注解没失效）   begin=1
+    ✓ P4 类级注解在子类 + 方法继承自无注解父类 → begin=0   begin=0
+    ✓ P4 连代理都没造（isAopProxy=false）   代理类型=无代理
+    ✓ P4 那行是 autocommit 当场落的（照样进了库）   ids=[1, 2, 51]
+    ✓ P5 子类重写并调 super → 只开 1 个事务   begin=1
+    ✓ P5 两行都进了库（951 是自己的、51 是 super 的）   ids=[1, 2, 51, 951]
+    ✓ P6 接口方法属性压过实现类类级只读 → begin=1   begin=1
+    ✓ P6 连接不是只读（接口那套属性赢了）   +111.713 ms  ImplClassReadOnly.pay 执行，conn.readOnly=false
+    ✓ P7 只读事务里 begin=1（进得去）   begin=1
+=== S3 失效形态（Day 1）：0 次 / 0 次 / 0 次 / 进去了也提交 ===
+    进入 payThenFail(S0) 时 isActualTransactionActive = true
+    ✓ S0 对照：外部调 payThenFail → begin=1 rollback=1 行数=2   ask=1 rollback=1 ids=[1, 2]
+    进入 checkout(S1) 时 isActualTransactionActive = false
+    进入 payThenFail(S1) 时 isActualTransactionActive = false
+    ✓ S1 自调用 this.payThenFail → ask=0 begin=0 行数=3（脏数据）   begin=0 ids=[1, 2, 102]
+    进入 chargeChecked() 时 isActualTransactionActive = true
+    ✓ S4 受检异常 + 默认注解 → begin=1 但 commit=1 行数=3   begin=1 commit=1 ids=[1, 2, 103]
+    进入 chargeCheckedFixed() 时 isActualTransactionActive = true
+    ✓ S5 同一个异常 + rollbackFor=Exception → commit=0 rollback=1 行数=2   commit=0 rollback=1 ids=[1, 2]
+    进入 auditThenFail(S3) 时 isActualTransactionActive = false
+    ✓ S3 CGLIB 下 final 方法 → begin=0 行数=3（子类覆写不了 final）   begin=0 ids=[1, 2, 105]
+    进入 auditReadField(S3a) 时 isActualTransactionActive = false
+    ✓ S3a final 方法读注入字段 → No DataSource specified（跑在空壳上）   IllegalArgumentException: No DataSource specified  ids=[1, 2]
+=== S4 传播（Day 1）：判据只有 begin 的次数和 suspend ===
+    ✓ P1 REQUIRED：begin=1、外层回滚把内层那行一起带走   begin=1 rollback=1 ids=[1, 2]
+    ✓ P2 REQUIRES_NEW：begin=2 suspend=1（换了一条连接）   begin=2 suspend=1
+    ✓ P2 内层已提交的 22 留在库里（外层回滚带不走）   ids=[1, 2, 22]
+    ✓ P3 内层 REQUIRED 炸 + 外层 catch → UnexpectedRollbackException，两行全没   UnexpectedRollbackException: Transaction rolled back because it has been marked as rollback-only ids=[1, 2]
+=== S5 嵌套（Day 3）：管理器那层什么都没干，动作全在 JDBC 层 ===
+    ✓ S0 nestedTransactionAllowed 默认是开的（DataSourceTransactionManager:136）   isNestedTransactionAllowed=true
+    ✓ NESTED 内层炸 + 外层提交 → 管理器层 begin=1 commit=1 rollback=0   begin=1 commit=1 rollback=0
+    ✓ NESTED 内层的「回滚」是 rollback(savepoint)、「提交」是 releaseSavepoint   setSavepoint=1 release=1 rollback(sp)=1 commit=1 rollback()=0
+    ✓ NESTED 只丢内层那行：ids=[1,2,11,12]   ids=[1, 2, 11, 12]
+    ✓ 保存点是断点不是保护罩：外层一炸，内层已 release 的也跟着没   IllegalStateException: 外层失败 ids=[1, 2]
+    ✓ 同场景换 REQUIRES_NEW：结果一样、代价不同（begin=2 suspend=1）   begin=2 suspend=1 ids=[1, 2, 11, 12]
+    ✓ NOT_SUPPORTED 不报错、用 autocommit 连接跑（46 当场落地、commit=0）   commit=0 ids=[1, 2, 46]
+=== S5b 关掉开关之后：NESTED 直接报错，一个保存点都不打 ===
+    ✓ setNestedTransactionAllowed(false) 后写 NESTED → NestedTransactionNotSupportedException   NestedTransactionNotSupportedException: Transaction manager does not allow nested transactions by default - specify 'nestedTransactionAllowed' property with value 'true' setSavepoint=0 release=0 rollback(sp)=0 commit=0 rollback()=1
+=== S6 隔离（Day 2）：四级别 × 五现象，外加 isolation 落到哪条连接 ===
+    ✓ 脏读：RU 读到别人未提交的 999   c2 读到 999
+    ✓ 脏读：RC 读不到（读到 1000）   c2 读到 1000
+    ✓ 不可重复读：RC 下同一条 SQL 两次不同（1000 → 555）   1000 → 555
+    ✓ 不可重复读：RR 下两次都是 1000（快照，不是间隙锁）   1000 → 1000
+    ✓ 幻读：RC 下范围行数 2 → 3   2 → 3
+    ✓ 幻读：RR 下还是 2 行   2 → 2
+    ✓ 丢失更新：RC 下写入成功，555 被覆盖成 1100   c1 读到 1000 → c2 提交 555 → c1 写 1100：写入成功，库里最终 1100
+    ✓ 丢失更新：RR / SER 抛 40001（文案写 Deadlock，实际是写冲突）   RR=c1 读到 1000 → c2 提交 555 → c1 写 1100：写入失败 40001，库里最终 555 ｜ SER=c1 读到 1000 → c2 提交 555 → c1 写 1100：写入失败 40001，库里最终 555
+    ✓ 写偏斜：四个级别全都没挡住（各扣 150，总额 -100）   RU=-100 RC=-100 RR=-100 SER=-100
+    ✓ isolation 落到连接上：模板写 RR → 事务里连接级别 = 4   连接级别=4
+    ✓ 内层写 SER 静默无效（还是 4，没有报错）   内层连接级别=4
+=== S7 readOnly（Day 4）：指令下发了，H2 不认 —— 只对 H2 成立 ===
+    ✓ readOnly 事务里写一行仍然成功（H2 既不记标记也不拦写）   ids=[1, 2, 51]
+    ✓ 但 setReadOnly(true) 确实下发到连接上了（指令没丢）   setReadOnly=2 setAutoCommit=2  序列=[setReadOnly(true), setAutoCommit(false), setAutoCommit(true), setReadOnly(false)]
+    ⚠ 待复验：本条结论只在 H2 2.2.224 上成立，换 MySQL 必须重跑这一段。
+
+=== S8. 封板表 ===
+  [PASS] A 方法上有注解   (MethodOnly#pay @ MethodOnly → REQUIRED/ro=false（预期 REQUIRED/ro=false）)
+  [PASS] B 类上有注解   (ClassOnly#pay @ ClassOnly → REQUIRED/ro=false（预期 REQUIRED/ro=false）)
+  [PASS] C 类上只读 + 方法上默认   (ClassReadOnly#pay @ ClassReadOnly → REQUIRED/ro=false（预期 REQUIRED/ro=false）)
+  [PASS] D1 method=接口方法（JDK 代理传的就是它）   (Api#pay @ ImplNoAnno → REQUIRED/ro=false（预期 REQUIRED/ro=false）)
+  [PASS] D2 method=实现方法（CGLIB 传的就是它）   (ImplNoAnno#pay @ ImplNoAnno → REQUIRED/ro=false（预期 REQUIRED/ro=false）)
+  [PASS] E 接口方法读写 vs 实现类类级只读   (Api#pay @ ImplClassReadOnly → REQUIRED/ro=false（预期 REQUIRED/ro=false）)
+  [PASS] F 接口方法只读 vs 实现方法 REQUIRES_NEW   (Api2#pay @ ImplOverridesAttr → REQUIRES_NEW/ro=false（预期 REQUIRES_NEW/ro=false）)
+  [PASS] G 父类方法有注解，子类不重写   (Base#pay @ ChildInherits → REQUIRED/ro=false（预期 REQUIRED/ro=false）)
+  [PASS] H1 子类重写、自己不写注解   (ChildOverrides#pay @ ChildOverrides → REQUIRED/ro=false（预期 REQUIRED/ro=false）)
+  [PASS] H2 子类重写并调 super   (ChildOverridesCallsSuper#pay @ ChildOverridesCallsSuper → REQUIRED/ro=false（预期 REQUIRED/ro=false）)
+  [PASS] I 类级写在子类、方法继承自无注解父类   (PlainBase#pay @ ChildClassAnnotated → null（预期 null）)
+  [PASS] I2 类级写在父类、方法也在父类   (ClassAnnotatedBase#pay @ ChildInheritsClassAnnotated → REQUIRED/ro=false（预期 REQUIRED/ro=false）)
+  [PASS] J1 protected 方法   (Guarded#pay @ Guarded → null（预期 null）)
+  [PASS] J2 包级私有方法   (Guarded#packagePay @ Guarded → null（预期 null）)
+  [PASS] J3 private 方法   (Guarded#privatePay @ Guarded → null（预期 null）)
+  [PASS] K 关掉闸门后再查 protected   (Guarded#pay @ Guarded → REQUIRED/ro=false（预期 REQUIRED/ro=false）)
+  [PASS] L 关掉闸门后再查 private（查得到 ≠ 拦得到）   (Guarded#privatePay @ Guarded → REQUIRED/ro=false（预期 REQUIRED/ro=false）)
+  [PASS] P1 JDK 代理 + 注解写在接口方法上 → begin=1   (begin=1)
+  [PASS] P1 那一行数据落了库（有事务）   (ids=[1, 2, 51])
+  [PASS] P2 CGLIB 代理 + 同一个实现类 → begin=1（CGLIB 也读得到接口注解）   (begin=1)
+  [PASS] P3 父类方法有注解、子类重写 → begin=1（父类注解没失效）   (begin=1)
+  [PASS] P4 类级注解在子类 + 方法继承自无注解父类 → begin=0   (begin=0)
+  [PASS] P4 连代理都没造（isAopProxy=false）   (代理类型=无代理)
+  [PASS] P4 那行是 autocommit 当场落的（照样进了库）   (ids=[1, 2, 51])
+  [PASS] P5 子类重写并调 super → 只开 1 个事务   (begin=1)
+  [PASS] P5 两行都进了库（951 是自己的、51 是 super 的）   (ids=[1, 2, 51, 951])
+  [PASS] P6 接口方法属性压过实现类类级只读 → begin=1   (begin=1)
+  [PASS] P6 连接不是只读（接口那套属性赢了）   (+111.713 ms  ImplClassReadOnly.pay 执行，conn.readOnly=false)
+  [PASS] P7 只读事务里 begin=1（进得去）   (begin=1)
+  [PASS] S0 对照：外部调 payThenFail → begin=1 rollback=1 行数=2   (ask=1 rollback=1 ids=[1, 2])
+  [PASS] S1 自调用 this.payThenFail → ask=0 begin=0 行数=3（脏数据）   (begin=0 ids=[1, 2, 102])
+  [PASS] S4 受检异常 + 默认注解 → begin=1 但 commit=1 行数=3   (begin=1 commit=1 ids=[1, 2, 103])
+  [PASS] S5 同一个异常 + rollbackFor=Exception → commit=0 rollback=1 行数=2   (commit=0 rollback=1 ids=[1, 2])
+  [PASS] S3 CGLIB 下 final 方法 → begin=0 行数=3（子类覆写不了 final）   (begin=0 ids=[1, 2, 105])
+  [PASS] S3a final 方法读注入字段 → No DataSource specified（跑在空壳上）   (IllegalArgumentException: No DataSource specified  ids=[1, 2])
+  [PASS] P1 REQUIRED：begin=1、外层回滚把内层那行一起带走   (begin=1 rollback=1 ids=[1, 2])
+  [PASS] P2 REQUIRES_NEW：begin=2 suspend=1（换了一条连接）   (begin=2 suspend=1)
+  [PASS] P2 内层已提交的 22 留在库里（外层回滚带不走）   (ids=[1, 2, 22])
+  [PASS] P3 内层 REQUIRED 炸 + 外层 catch → UnexpectedRollbackException，两行全没   (UnexpectedRollbackException: Transaction rolled back because it has been marked as rollback-only ids=[1, 2])
+  [PASS] S0 nestedTransactionAllowed 默认是开的（DataSourceTransactionManager:136）   (isNestedTransactionAllowed=true)
+  [PASS] NESTED 内层炸 + 外层提交 → 管理器层 begin=1 commit=1 rollback=0   (begin=1 commit=1 rollback=0)
+  [PASS] NESTED 内层的「回滚」是 rollback(savepoint)、「提交」是 releaseSavepoint   (setSavepoint=1 release=1 rollback(sp)=1 commit=1 rollback()=0)
+  [PASS] NESTED 只丢内层那行：ids=[1,2,11,12]   (ids=[1, 2, 11, 12])
+  [PASS] 保存点是断点不是保护罩：外层一炸，内层已 release 的也跟着没   (IllegalStateException: 外层失败 ids=[1, 2])
+  [PASS] 同场景换 REQUIRES_NEW：结果一样、代价不同（begin=2 suspend=1）   (begin=2 suspend=1 ids=[1, 2, 11, 12])
+  [PASS] NOT_SUPPORTED 不报错、用 autocommit 连接跑（46 当场落地、commit=0）   (commit=0 ids=[1, 2, 46])
+  [PASS] setNestedTransactionAllowed(false) 后写 NESTED → NestedTransactionNotSupportedException   (NestedTransactionNotSupportedException: Transaction manager does not allow nested transactions by default - specify 'nestedTransactionAllowed' property with value 'true' setSavepoint=0 release=0 rollback(sp)=0 commit=0 rollback()=1)
+  [PASS] 脏读：RU 读到别人未提交的 999   (c2 读到 999)
+  [PASS] 脏读：RC 读不到（读到 1000）   (c2 读到 1000)
+  [PASS] 不可重复读：RC 下同一条 SQL 两次不同（1000 → 555）   (1000 → 555)
+  [PASS] 不可重复读：RR 下两次都是 1000（快照，不是间隙锁）   (1000 → 1000)
+  [PASS] 幻读：RC 下范围行数 2 → 3   (2 → 3)
+  [PASS] 幻读：RR 下还是 2 行   (2 → 2)
+  [PASS] 丢失更新：RC 下写入成功，555 被覆盖成 1100   (c1 读到 1000 → c2 提交 555 → c1 写 1100：写入成功，库里最终 1100)
+  [PASS] 丢失更新：RR / SER 抛 40001（文案写 Deadlock，实际是写冲突）   (RR=c1 读到 1000 → c2 提交 555 → c1 写 1100：写入失败 40001，库里最终 555 ｜ SER=c1 读到 1000 → c2 提交 555 → c1 写 1100：写入失败 40001，库里最终 555)
+  [PASS] 写偏斜：四个级别全都没挡住（各扣 150，总额 -100）   (RU=-100 RC=-100 RR=-100 SER=-100)
+  [PASS] isolation 落到连接上：模板写 RR → 事务里连接级别 = 4   (连接级别=4)
+  [PASS] 内层写 SER 静默无效（还是 4，没有报错）   (内层连接级别=4)
+  [PASS] readOnly 事务里写一行仍然成功（H2 既不记标记也不拦写）   (ids=[1, 2, 51])
+  [PASS] 但 setReadOnly(true) 确实下发到连接上了（指令没丢）   (setReadOnly=2 setAutoCommit=2  序列=[setReadOnly(true), setAutoCommit(false), setAutoCommit(true), setReadOnly(false)])
+
+  60 / 60 条通过
+
+  [TODO] readOnly 那条只对 H2 成立 —— 换 MySQL 后重跑 S7，别把它当成通用结论。
