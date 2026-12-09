@@ -1,7 +1,7 @@
 # W08 · Spring 异步 ⭐ 重点周
 
 > **第一阶段 · 打基础（W01–W12）** ｜ 预计投入 ≈ 7 小时（每天 60 分钟）
-> 状态：🟨 进行中（Day 1 完成 12-07）　｜　开始日期：2026-12-07　｜　完成日期：____-__-__
+> 状态：🟨 进行中（Day 1 完成 12-07，Day 2 完成 12-09）　｜　开始日期：2026-12-07　｜　完成日期：____-__-__
 
 > 💡 研究场景：Controller → 事务 → @Async → 任务执行 → 失败日志。自己验证：为什么事务不会简单地「跨线程继承」？
 
@@ -12,14 +12,15 @@
 - [x] @Async
 - [x] 线程池
 - [x] 代理
-- [ ] 异步事务
-- [ ] 事务边界
-- [ ] 为什么事务不跨线程继承
+- [x] 异步事务
+- [x] 事务边界
+- [x] 为什么事务不跨线程继承
 - [ ] 接入自己的项目
 
 > Day 1（12-07）勾前三格。`@Async` / 线程池 / 代理 三格是同一条链上的三个位置：
 > **后处理器装不装**（代理）→ **拦截器进不进**（代理）→ **活交给谁**（线程池）。
-> 后四格都建立在「线程换了」这个前提上，留到 Day 2 用真库量。
+> Day 2（12-09）勾中间三格：用真库量了「事务到底跟没跟过去」，三种接法各一个读数。
+> 最后一格「接入自己的项目」留到 W08 收尾。
 >
 > **第一格 `@Async`**：它和 `@Transactional` 走的是同一条机制，只换了两个零件 ——
 > 事务那边是 `TransactionInterceptor` + 属性源，异步这边是 `AsyncExecutionInterceptor` + 一个切点
@@ -58,9 +59,21 @@ Day 1（已完成 12-07）  工具链：从 .gitkeep 建工程；lib/ 直接沿�
                           D 两个 + 一个 @Primary           → pri-1 / pri-2
                        + app/Job：被测对象，故意不实现接口（只能 CGLIB，才能演示 final 失效）
                        + support/Beat：一条时间线 + 线程名 + 按显示宽度补空格的 pad()
+Day 2（已完成 12-09）  无新增依赖；开真库（H2 asyncdb），事务电表改成「记线程名」
+                       AsyncTx：三种接法一张表
+                         A 事务中间发异步（外层随后失败）→ 异步 active=false、回滚带不走它
+                         B 提交后（afterCommit）再发      → 异步能读到已提交数据
+                         C 异步方法自己带 @Transactional   → begin/commit 都落在 async-1 上
+                       AsyncErrors：void 的异常三个去向
+                         E1 void       → SimpleAsyncUncaughtExceptionHandler 一条 ERROR
+                         E2 Future     → get() 抛 ExecutionException（cause 是原始异常）
+                         E3 自带事务   → 回滚发生在子线程，402 不在库里
+                       + app/OrderService：发起方，三个时机各一个方法
+                       + app/AsyncWorker：被测对象，进来先抄四个读数（线程/active/事务名/绑定连接）
+                       + support/{AppCfg,Db,TxMeter,ConnTag,Reading}
 ```
 
-**实测快照**：`day1-result.txt`（91 行，两个入口）
+**实测快照**：`day1-result.txt`（91 行，两个入口）+ `day2-result.txt`（108 行，两个入口）
 **源码对照**：`day1-spring-source.txt`（8 段：切点 / 拦截器入口 / 兜底 `new` / executor 缓存 /
 　　　　　　　查找三步 / `doSubmit` 分三种返回类型 / `SimpleAsyncTaskExecutor.doExecute` / 线程命名）
 
@@ -183,6 +196,100 @@ W04 量过 `CompletableFuture` 不指定 executor 时用的是 `ForkJoinPool.com
 
 ---
 
+### Day 2 · 2026-12-09（周三）· 「线程换了，原来那些东西还在不在」
+
+> 12-07 → 12-09 隔一天（12-08 是周一的时间盒，没排），按里程碑制不补课。
+> Day 1 证明「活真的换了个线程」，今天量代价：事务和连接都绑在线程上，换线程就是换了一份。
+
+| 时间 | 做什么 | 产出 |
+| -: | :--- | :--- |
+| 10 分钟 | 复述 Day 1：三个判据 + 查找链三个岔口 | 口头过 |
+| 25 分钟 | 开真库量「异步里的事务在不在」，电表改成记线程名 | `day2/AsyncTx`（A 段） |
+| 15 分钟 | 三种接法对照：事务中间发 / 提交后发 / 异步自带事务 | 同上（B、C 段） |
+| 10 分钟 | `void` 的异常去哪了：handler vs `Future.get()` vs 回滚 | `day2/AsyncErrors` |
+
+#### 1. 判据从三个变成四个
+
+| 判据 | 怎么看 | 能测出什么 |
+| :--- | :--- | :--- |
+| 方法体在哪个线程 | `Thread.currentThread().getName()` | 换没换线程（唯一不会说谎的） |
+| 脚下有没有事务 | `isActualTransactionActive()` | 当前线程的 `ThreadLocal` 里有没有事务 |
+| 事务叫什么名 | `getCurrentTransactionName()` | 有事务时是「类名.方法名」，能反查是不是自己那个 |
+| 绑的是哪条连接 | `getResource(dataSource)` → `conn#N` | `active=true` 但连接不是同一条，那是**另一个事务** |
+
+第四项是今天加的。只看 `active` 会把「异步方法自己开的事务」误读成「外层事务跟过来了」——
+C 段就是这么被拆穿的：`active=true`、事务名是 `…AsyncWorker.ownTx`，不是外层那个 `…OrderService.placeThenAsync`。
+
+#### 2. 三种接法，一张表
+
+```text
+接法              异步里 active  begin 线程   commit 线程  rollback 线程  账本
+A 事务中间发      false          main         -            main           [1, 2, 201]
+B 提交后再发      false          main         main         -              [1, 2, 102, 202]
+C 异步自带事务    true           async-1      async-1      -              [1, 2, 301]
+```
+
+两句话读完：
+
+1. A / B 两行：异步里 `active=false`、绑定连接 `null`，`begin`/`commit` 全在 `main` 上 ——
+   事务根本没跟过去。异步写的那行是「自己开 `conn#2` + 自动提交」，外层回滚带不走。
+2. C 行：`begin` 和 `commit` 都落在 `async-1` 上 —— 事务是真的，只是换了个线程开。
+
+#### 3. A 段：子线程看不见未提交的那行
+
+外层在 `conn#1` 上写 101，本连接能看到 3 行（2 条底数 + 自己那条）；
+子线程 `async-1` 拿到的是 `conn#2`，读出来是 `[1, 2]` —— **101 它根本看不见**。
+这不是隔离级别的功劳，是「两条不同的连接」的直接结果。
+
+然后把子线程的 201 写进库并提交，外层再抛异常回滚：
+账本变成 `[1, 2, 201]` —— 101 没了，201 还在。**这就是线上「回滚了但多一条数据」的来源。**
+
+#### 4. B 段：`afterCommit` 是「不可能再回滚」的时点
+
+在 `afterCommit` 回调里读库，已经能看到 102；此时发异步，异步再写 202，也没人能回滚它。
+发消息、发异步任务就该放这儿 —— 这是唯一能保证「消息发出去，数据一定在」的位置。
+
+**但这里有个读数陷阱**：`afterCommit` 里 `isActualTransactionActive()` 打出来还是 `true`。
+因为资源清理（`cleanupAfterCompletion`）排在回调**之后**。
+单看这个布尔值会以为「事务还开着」，得配合「已经能读到 102」一起看。
+今天第二次栽在「读数对、含义错」，都是靠再加一个读数拆开的。
+
+#### 5. C 段：两个注解写在一个方法上，事务是真的
+
+调用方 `active=false`（本来就没事务）；异步进来 `active=true`、
+事务名 `…AsyncWorker.ownTx`、绑定连接就是自己写入的那条 `conn#5`，写之前能看到自己没提交的行（2 行底数）。
+
+顺序问题在源码里写得很直白：
+
+- `AsyncAnnotationBeanPostProcessor` 的构造器：`setBeforeExistingAdvisors(true)`（`:91-93`）；
+- 基类据此把异步 advisor 插到链**第 0 位**：`advised.addAdvisor(0, this.advisor)`（`AbstractAdvisingBeanPostProcessor:76-77`）。
+
+所以调用顺序是「先换线程，再开事务」。反过来如果异步在内层，事务会在 `main` 上开、
+子线程里只有一个空壳 —— 那才是「事务真的没了」。
+**这条结论不靠背，靠 begin 那行的线程名。**
+
+#### 6. `void` 的异常三个去向
+
+| 返回类型 | 异常去哪 | 数据结果 |
+| :--- | :--- | :--- |
+| `void` | `SimpleAsyncUncaughtExceptionHandler` 打一条 ERROR（catch 在 `AsyncExecutionInterceptor:123-125`） | 没有事务 → 已写的那行留在库里，调用方无感 |
+| `Future` | 塞进 FutureTask，`get()` 抛 `ExecutionException`，cause 才是原始异常 | 同上；**不 get 就永远没人知道** |
+| `Future` + `@Transactional` | 同上 | 回滚在子线程发生（`begin`/`rollback` 都在 `async-1`），402 不在库里 |
+
+栈上能对上：`lambda$invoke$0(AsyncExecutionInterceptor.java:115)` 是 `invocation.proceed()` 那行**调用点**，
+`:123-125` 的 `catch (Throwable)` 才把异常交给 handler —— 从那一刻起就没人接了。
+
+#### 7. 为什么事务不能「跨线程继承」
+
+`TransactionSynchronizationManager` 的上下文全是 `ThreadLocal`：连接、事务名、`readOnly` 标记、同步器列表。
+`ThreadLocal` 的语义就是「每条线程一份」，新线程第一次 `get()` 拿到初始值 `null` ——
+不是「被清空了」，是**从来没设过**。
+
+所以「异步里没有事务」不是 Spring 的疏忽，是线程模型的直接结果。要跨线程只有三条路：
+`TaskDecorator` 显式复制上下文 / 事务提交后再发（B 段）/ 异步自己开事务（C 段）。没有第四条。
+
+---
+
 ## 四、踩坑与 Bug 复盘
 
 | 现象 | 原因 | 排查过程 | 解决 | 底层原理 |
@@ -192,6 +299,9 @@ W04 量过 `CompletableFuture` 不指定 executor 时用的是 `ForkJoinPool.com
 | 没开 `@EnableAsync` 时 `callMs≈330`，不是 300 | Windows 的 sleep 精度约 15.6ms，300ms 常睡成 310~330 | 连跑两次都是 310~330 | 只比「≈0 vs ≈300」这个量级 | 拿标称值去扣「异步开销」是自欺；毫秒级结论必须做多轮 |
 | 两个 `TaskExecutor` 的容器里，8 个任务开了 8 条新线程 | `getBean(TaskExecutor.class)` 抛 `NoUniqueBeanDefinition`，找 `taskExecutor` 也失败 → 回落 | 线程名不是 `aaa-/bbb-` 而是 `SimpleAsyncTaskExecutor-` | 多执行器必须 `@Primary` 或把其中一个起名 `taskExecutor` | 查找顺序写死在 `:233/:239`，回落是静默的，只有一句 INFO |
 | `@EnableAsync` 写了但容器里没有执行器，8 个任务反而比 2 线程池「快」 | 无池无上限，8 条线程并行；池只有 2 条要分 4 批 | 152ms vs 577ms | 结论按「线程数」下，不按「耗时」下 | 速度差的方向和「配置生效」的方向可以完全相反 |
+| Day 2：`afterCommit` 里 `isActualTransactionActive()` 打出 `true`，看着像「事务还开着」 | 资源清理 `cleanupAfterCompletion` 排在回调之后 | 同时看「库里已经能读到 102」才发现事务其实已提交 | 结论写「提交之后」，不写「事务结束之后」 | 一个布尔值只回答「ThreadLocal 还在不在」，不回答「事务有没有提交」 |
+| Day 2：`conn@1a2b3c` 这种打印没法写进笔记 | identityHashCode 每次跑都变 | 第一遍生成快照时就发现对不上 | 加了 `ConnTag`，统一发 `conn#1/conn#2` | 快照里只留可复述的读数（同 `$ProxyN`、`$$<hash>` 那条纪律） |
+| Day 2：用 `CountDownLatch` 等 `void` 异步方法，结果日志还没打出来就去查库了 | `countDown` 在 `finally` 里，异常还没交给 handler 就先放了行 | 库里那行已经在，但 ERROR 日志晚了几十毫秒才出现 | 明确它是「发令枪」不是「完成信号」，后面补 400ms 再读日志 | `void` 方法没有完成信号，任何「等它跑完」都是近似 |
 
 ## 五、面试会怎么问
 
@@ -219,6 +329,20 @@ W04 量过 `CompletableFuture` 不指定 executor 时用的是 `ForkJoinPool.com
 - 异步方法里 `ThreadLocal` 还在吗？—— 不在。`ThreadLocal` 是按线程存的，
   换线程就是换了一份。`SecurityContext`、`RequestContextHolder`、事务连接全都靠它，
   所以「异步 + 上下文」必须手动传（Day 2 量化这件事）。
+- 事务方法里调 `@Async` 会发生什么？—— 子线程脚下没有任何事务：`active=false`、绑定连接 `null`。
+  它自己开一条连接写库就自动提交了。所以外层回滚带不走它 —— 实测账本 `[1, 2, 201]`，
+  外层写的 101 没了，异步写的 201 还在。这是「回滚了但数据没回滚」的典型。
+- `@Async` 和 `@Transactional` 写在同一个方法上，哪个先？—— **异步在外层，事务在内层**。
+  `AsyncAnnotationBeanPostProcessor` 构造器里 `setBeforeExistingAdvisors(true)`（`:91-93`），
+  异步 advisor 插在第 0 位（`AbstractAdvisingBeanPostProcessor:76-77`）。
+  实测 begin/commit 的线程名都是 `async-1`，事务是真的。
+- 为什么事务不能跨线程继承？—— `TransactionSynchronizationManager` 的上下文（连接、事务名、
+  `readOnly`、同步器）全是 `ThreadLocal`。新线程第一次 `get()` 拿到 `null`，不是被清空，是没设过。
+- 异步任务要拿到事务里的数据，有几种写法？—— 三种：`TaskDecorator` 显式复制上下文 /
+  在 `afterCommit` 里发（只有此时数据不可回滚）/ 异步方法自己开事务。没有第四条。
+- `void` 的异步方法抛异常会怎样？—— 调用方一行都收不到，只有
+  `SimpleAsyncUncaughtExceptionHandler` 打一条 ERROR；数据也不会回滚（除非方法自己带事务）。
+  所以返回 `void` 的异步方法应该自己 try-catch。
 
 ## 六、一句话总结
 
@@ -232,7 +356,7 @@ W04 量过 `CompletableFuture` 不指定 executor 时用的是 `ForkJoinPool.com
 | :--- | :--- | :--- | ---: | :--- | :--: |
 | 12-07 | 一 | `@Async` 的四种形态（没开后处理器 / 自调用 / final）+ 默认执行器实测 | 64 min | `w08/day1/` 4 文件 + `day1-result.txt`(91 行) + 源码对照 8 段 | ✅ |
 |  | 二 |  |  |  |  |
-|  | 三 |  |  |  |  |
+| 12-09 | 三 | 三种接法量「事务跟没跟过去」+ `void` 的异常三个去向 | 62 min | `w08/day2/` 9 文件 + `day2-result.txt`(108 行) | ✅ |
 |  | 四 |  |  |  |  |
 |  | 五 |  |  |  |  |
 |  | 六 |  |  |  |  |
@@ -283,3 +407,38 @@ W04 量过 `CompletableFuture` 不指定 executor 时用的是 `ForkJoinPool.com
 第二、三个岔口只留一句 INFO（`:256-257`），不抛异常、不影响功能，所以最难发现。
 实测 C 段：8 个任务开了 `SimpleAsyncTaskExecutor-1..8`，结束存活 0 —— 配的两个池一次都没进。
 **线上看到线程名前缀是 `SimpleAsyncTaskExecutor`，就先查这条查找链，别先怀疑业务。**
+
+**Q4 · 事务方法里调 `@Async`，为什么会出现「明明回滚了，库里却多一条」？**
+
+因为那条数据是在**另一个事务之外**写进去的。拆成三句话：
+
+1. 事务的上下文（连接、事务名、同步器）绑在**发起调用的那条线程**上，`ThreadLocal` 一份；
+2. `@Async` 把方法体搬到 `async-1`，那边 `isActualTransactionActive()` 是 `false`、
+   `getResource(dataSource)` 是 `null` —— 脚下什么都没有；
+3. 于是它写库走的是「自己开一条连接 + 自动提交」，一写完就落地了，外层再回滚也带不走。
+
+实测 A 段：外层在 `conn#1` 上写 101（未提交），子线程拿 `conn#2` 读出来是 `[1, 2]` —— 连看都看不见；
+子线程写 201 后提交，外层抛异常回滚，账本最后是 `[1, 2, 201]`。
+101 被带走了，201 留下了。**这就是「回滚不彻底」的真身，不是 Spring 的 bug。**
+
+反过来也有一种：如果在事务里发异步、又指望异步读到刚写的那行，那它永远读不到 ——
+不是因为「事务没提交」，而是因为**它拿的是另一条连接，本来就看不见别人未提交的东西**。
+
+**Q5 · `@Async` 和 `@Transactional` 写在同一个方法上，事务到底有没有？**
+
+有，而且是真的 —— 但前提是顺序为「先换线程，再开事务」。
+
+源码上只有两行：
+
+- `AsyncAnnotationBeanPostProcessor` 构造器里 `setBeforeExistingAdvisors(true)`（`:91-93`）；
+- 基类据此把异步 advisor 插到链的第 0 位：`advised.addAdvisor(0, this.advisor)`
+  （`AbstractAdvisingBeanPostProcessor:76-77`）。
+
+所以代理链是「异步（外）→ 事务（内）→ 方法体」。`begin` 自然落在子线程里。
+
+实测 C 段：调用方 `active=false`；方法体里 `active=true`、事务名 `…AsyncWorker.ownTx`、
+绑定连接就是自己写入的 `conn#5`；电表 `begin#1`/`commit#1` 的线程名都是 `async-1`。
+
+这条结论容易背反：如果顺序反了（事务在外、异步在内），事务会在 `main` 上开，
+子线程里只有一个空壳，`active` 是 `false` —— 那就变成「事务确实没了」。
+判断方法只有一条：**看 begin 那行的线程名**，不要凭印象。

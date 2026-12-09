@@ -1,0 +1,108 @@
+##### W08 Day 2 · 实测快照（JDK 17.0.12 + Spring 5.3.39 + H2 2.2.224 + Windows）
+##### 生成命令：java -Dsun.stdout.encoding=UTF-8 -cp "out;lib/*" <类名>
+##### 注意：JUL 日志里的日期、CGLIB 类名里的 $$<hash> 每次运行都会变，别当固定值引用。
+
+==================== 1. AsyncTx：线程换了，事务还在不在 ====================
+══ W08 Day 2 · 线程换了，事务还在不在 ══
+池：core=2，线程名前缀 async-；库：H2 内存 asyncdb（两侧共用同一个 DataSource 实例）
+
+OrderService 是否代理：true
+
+──────── A · 事务中间发异步（外层随后失败） ────────
+    [外层 ] 线程=main     active=true  事务名=com.newt.java48.w08.day2.app.OrderService.placeThenAsync 连接=conn#1
+    [外层 ] 写入 101（未提交）；本连接能看到 3 行
+    [异步 ] 线程=async-1  active=false 事务名=null      绑定=null      写入=conn#2
+    [异步 ] 自己开 conn#2 写入 201；写之前看到的 id=[1, 2]，写之后=[1, 2, 201]
+    [外层 ] 异步回来（线程=async-1），active 仍是 true
+    [结果 ] 外层抛出：外层失败 → 整单回滚
+    [电表 ] ask=1 begin=1 commit=0 rollback=1 suspend=0
+               +6.59 ms  begin#1    [main]
+              +93.81 ms  rollback#1 [main]
+    [账本 ] 已提交的 id=[1, 2, 201]
+            101（外层写的）已不在 ✅ 被外层回滚带走
+            201（异步写的）还在 ✅ 外层回滚带不走它
+    [小结 ] 子线程 active=false、绑定=null；它读到的 id 里没有 101 ——
+            因为 101 在 conn#1 上还没提交，conn#2 根本看不见。
+
+──────── B · 提交之后再发（afterCommit 回调里） ────────
+    [外层 ] 线程=main     active=true  连接=conn#3
+    [外层 ] 写入 102，注册 afterCommit 回调（此刻还没提交）
+    [提交后] 线程=main     active=true  已提交的 id=[1, 2, 102]
+    [异步 ] 线程=async-2  active=false 事务名=null      绑定=null      写入=conn#4
+    [异步 ] 自己开 conn#4 写入 202；写之前看到的 id=[1, 2, 102]，写之后=[1, 2, 102, 202]
+    [提交后] 异步回来（线程=async-2）
+    [电表 ] ask=1 begin=1 commit=1 rollback=0 suspend=0
+               +0.40 ms  begin#1    [main]
+               +4.89 ms  commit#1   [main]
+    [账本 ] 已提交的 id=[1, 2, 102, 202]；102 在 ✅，202 在 ✅ 提交后才写的，没人能回滚它
+    [小结 ] afterCommit 里 active 仍是 true —— 资源清理排在回调之后，
+            这个布尔值单独看会误判，得配合「已经能读到 102」一起看。
+
+──────── C · 异步方法自己开事务（@Async + @Transactional 同一方法） ────────
+    [调用 ] 线程=main     active=false（调用方本来就没事务）
+    [异步 ] 线程=async-1  active=true  事务名=com.newt.java48.w08.day2.app.AsyncWorker.ownTx 绑定=conn#5    写入=conn#5
+    [异步 ] 同一条连接上写入 301：写之前 2 行（看得到自己没提交的）
+    [调用 ] 异步回来（线程=async-1），现在 id=[1, 2, 301]
+    [电表 ] ask=1 begin=1 commit=1 rollback=0 suspend=0
+               +4.07 ms  begin#1    [async-1]
+               +8.17 ms  commit#1   [async-1]
+    [账本 ] 已提交的 id=[1, 2, 301]；301 在 ✅ 确实提交了
+
+──────── 三种接法放在一张表里 ────────
+接法              异步里 active  begin 线程   commit 线程  rollback 线程  账本
+A 事务中间发      false          main         -            main           [1, 2, 201]
+B 提交后再发      false          main         main         -              [1, 2, 102, 202]
+C 异步自带事务    true           async-1      async-1      -              [1, 2, 301]
+
+三行读下来只有两句话：
+  ① A/B 两行异步里 active=false、begin/commit 全在 main —— 事务根本没跟过去，
+     异步写的那行是「自己开连接 + 自动提交」，外层回滚自然带不走。
+  ② C 行 begin 和 commit 都落在 async-1 上 —— 同一个方法上两个注解时，
+     异步在外层、事务在内层，事务是真的，只是换了个线程开。
+
+==================== 2. AsyncErrors：void 的异常去哪了 ====================
+══ W08 Day 2 · void 的异常去哪了 ══
+
+
+──────── E1 · 返回 void：调用方收不到任何东西 ────────
+    [异步 ] 线程=async-1  void 方法体写入了 401，随即抛异常
+12月 09, 2026 2:34:00 下午 org.springframework.aop.interceptor.SimpleAsyncUncaughtExceptionHandler handleUncaughtException
+严重: Unexpected exception occurred invoking async method: public void com.newt.java48.w08.day2.app.AsyncWorker.failVoid(int,java.lang.String,java.util.concurrent.CountDownLatch)
+java.lang.IllegalStateException: void 异步里炸了：void-fail
+	at com.newt.java48.w08.day2.app.AsyncWorker.failVoid(AsyncWorker.java:108)
+	at com.newt.java48.w08.day2.app.AsyncWorker$$FastClassBySpringCGLIB$$83fd5a9f.invoke(<generated>)
+	at org.springframework.cglib.proxy.MethodProxy.invoke(MethodProxy.java:218)
+	at org.springframework.aop.framework.CglibAopProxy$CglibMethodInvocation.invokeJoinpoint(CglibAopProxy.java:792)
+	at org.springframework.aop.framework.ReflectiveMethodInvocation.proceed(ReflectiveMethodInvocation.java:163)
+	at org.springframework.aop.framework.CglibAopProxy$CglibMethodInvocation.proceed(CglibAopProxy.java:762)
+	at org.springframework.aop.interceptor.AsyncExecutionInterceptor.lambda$invoke$0(AsyncExecutionInterceptor.java:115)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:264)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1136)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:635)
+	at java.base/java.lang.Thread.run(Thread.java:842)
+
+    [账本 ] 已提交的 id=[1, 2, 401]；401 还在 —— 没有事务，写一行就是一行
+    [结论 ] 调用方一行异常都没收到；上面那条 ERROR 日志是唯一的痕迹。
+    [看栈 ] 栈里 lambda$invoke$0(...:115) 是 invocation.proceed() 那行调用点；
+            异常在 :123-125 的 catch (Throwable) 里被交给 handler —— 从那一刻起就没人接了。
+
+──────── E2 · 返回 Future：异常被 Future 拿着，谁 get 谁收到 ────────
+    [异步 ] 线程=async-2  Future 方法体开始，随即抛异常
+    [收到 ] ExecutionException，cause=IllegalStateException：Future 异步里炸了：future-fail
+            注意外层是 ExecutionException —— 直接 catch IllegalStateException 抓不到
+
+──────── E3 · 自带事务 + 抛异常：回滚在子线程发生 ────────
+    [异步 ] 线程=async-1  事务里写入 402，随即抛异常
+    [收到 ] cause=IllegalStateException：事务异步里炸了：tx-fail
+    [电表 ] ask=1 begin=1 commit=0 rollback=1 suspend=0
+               +5.61 ms  begin#1    [async-1]
+               +9.35 ms  rollback#1 [async-1]
+    [账本 ] 已提交的 id=[1, 2]；402 不在 ✅ 回滚发生在 async 线程里
+
+──────── 三个去向摆在一起 ────────
+返回 void   → 异常进日志（SimpleAsyncUncaughtExceptionHandler），调用方无感
+返回 Future → 异常进 Future，谁 get 谁收到；不 get 就没人知道
+自带事务    → 回滚发生在子线程（begin/rollback 都在 async-N 上），与异常是否被看见无关
+
+所以「异步方法里要不要 try-catch」不是一个风格问题：
+返回 void 的异步方法不自己兜住异常，就等于把错误交给一条日志。

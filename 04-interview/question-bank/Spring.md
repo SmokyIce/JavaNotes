@@ -1475,8 +1475,10 @@ D final       true     1        true    main                      同步跑完�
 
 - 「耗时为什么不能当判据？」——三个东西都能让它变 0：空壳上的 `sleep(0)`、冷启动反而让它变大（实测第一次 105ms）、
   Windows 的 15.6ms 计时精度让 300ms 睡成 310~330。线程名不受这些影响。
-- 「`@Async` 和 `@Transactional` 一起用，事务还在吗？」——不在。事务的连接挂在当前线程上，
-  换线程那边 `TransactionSynchronizationManager` 是空的，等于没有事务。
+- 「`@Async` 和 `@Transactional` 一起用，事务还在吗？」——**不会继承外层那个**。事务的连接挂在当前线程上，
+  换线程那边 `TransactionSynchronizationManager` 是空的，等于没有事务（实测账本 `[1, 2, 201]`，
+  外层回滚带不走异步写的那行）。唯一的例外是异步方法自己再标一个 `@Transactional`，
+  那会在子线程里**新开一个**事务（Q33 有实测）。
 - 「`void` 返回值失败了怎么办？」——异常传不回调用方，只能靠 `AsyncUncaughtExceptionHandler`
   （默认实现只打一行 error），所以关键任务别用 `void`。
 
@@ -1531,3 +1533,96 @@ D final       true     1        true    main                      同步跑完�
 > 讲稿模板：项目里有两个 `TaskExecutor`（一个给定时任务、一个给消息推送），都没标 `@Primary`。
 > 结果 `@Async` 全部回落成 `SimpleAsyncTaskExecutor`，QPS 一上来线程数飙到四位数，
 > 监控上看到 `SimpleAsyncTaskExecutor-2341` 这种线程名才定位到。落点：**多执行器必须有一个 `@Primary`。**
+
+---
+
+### 32. 事务方法里调 `@Async`，子线程里还有事务吗？为什么会出现「回滚了但多一条数据」？
+
+**我的回答（自己的话）：**
+
+没有。事务的上下文是**当前线程**的四件 `ThreadLocal`：连接、事务名、`readOnly` 标记、同步器列表。
+`@Async` 把方法体搬到另一条线程，那边第一次 `get()` 拿到的是初始值 `null` —— 不是被清空，是从来没设过。
+
+**实测四个读数（`w08/day2/AsyncTx` 的 A 段）：**
+
+| 位置 | 线程 | `active` | 事务名 | 绑定连接 |
+| :--- | :--- | :--- | :--- | :--- |
+| 外层事务方法 | `main` | `true` | `…OrderService.placeThenAsync` | `conn#1` |
+| 异步方法体 | `async-1` | `false` | `null` | `null`（写库时自己开 `conn#2`） |
+
+两个后果，都会在线上变成事故：
+
+1. **看不见**：外层在 `conn#1` 上写了 101 还没提交，子线程用 `conn#2` 读出来是 `[1, 2]`。
+   所以「异步里查一下刚插入的那行做后续处理」这种写法必然是空的。
+2. **带不走**：子线程写 201 走的是「自己开连接 + 自动提交」，一写完就落地。
+   外层再抛异常回滚，账本最后是 `[1, 2, 201]` —— 101 没了，201 还在。
+
+**这就是「明明回滚了，库里却多一条」的真身**，不是框架 bug，是线程模型的直接结果。
+
+**三种正确写法：**
+
+| 接法 | 实测读数 | 适用 |
+| :--- | :--- | :--- |
+| 事务中间直接发 | `active=false`，begin/commit 全在 `main` | 只适合「写日志、发通知」这类丢了也无所谓的事 |
+| `afterCommit` 里发 | 回调里已能读到 102，数据不可回滚 | **默认推荐**：发消息、发异步任务 |
+| 异步方法自己开事务 | begin/commit 都落在 `async-1` | 异步侧要独立成事务（失败不影响别人） |
+
+**面试官可能追问：**
+
+- 「`afterCommit` 里 `isActualTransactionActive()` 返回什么？」——`true`。因为资源清理排在回调之后。
+  单看这个布尔值会误判成「事务还开着」，得配合「已经能读到刚写的数据」一起看。
+- 「为什么不能像 `SecurityContext` 那样搞个 `InheritableThreadLocal` 自动继承？」——线程池会复用线程，
+  「继承」只在创建那一刻发生一次，第二次任务拿到的是上一条任务留下的脏值，比没有更危险。
+
+**项目里的实际案例：**
+
+> 讲稿模板：下单接口事务里发异步「发券」，压测发现订单回滚了券还在。
+> 查四件事：异步里 `active`（false）、绑定连接（null）、begin 线程（main）→ 确认事务没跟过去。
+> 改成 `afterCommit` 里发，问题消失。落点：**跨线程的只有消息，不跨线程的才是数据。**
+
+---
+
+### 33. `@Async` 和 `@Transactional` 写在同一个方法上，哪个在外层？
+
+**我的回答（自己的话）：**
+
+**异步在外层，事务在内层。** 所以路由是「先换线程，再开事务」，事务开在子线程里，是真的。
+
+源码只有两行：
+
+1. `AsyncAnnotationBeanPostProcessor` 构造器里 `setBeforeExistingAdvisors(true)`（`:91-93`）；
+2. 基类据此把异步 advisor 插到链的**第 0 位**：`advised.addAdvisor(0, this.advisor)`
+   （`AbstractAdvisingBeanPostProcessor:76-77`）。
+
+**实测（C 段）：**
+
+```text
+[调用 ] 线程=main     active=false（调用方本来就没事务）
+[异步 ] 线程=async-1  active=true  事务名=…AsyncWorker.ownTx 绑定=conn#5
+[电表 ] begin#1 [async-1] → commit#1 [async-1]
+```
+
+三件事同时对上了：`active=true`、事务名是**被调方**那个方法、`begin`/`commit` 的线程名是 `async-1`。
+如果顺序反了（事务在外、异步在内），`begin` 会出现在 `main` 上，子线程里 `active` 是 `false` ——
+那就变成「事务确实没了」。
+
+**这条结论容易背反的原因：** 大多数人记住的是「`@Async` 加 `@Transactional` 会失效」，
+那说的是「外层事务不会被继承」，不是「同一个方法上的事务不开」。
+两句话听着像，实测差一个 `begin` 的线程名。
+
+**面试官可能追问：**
+
+- 「那这个事务回滚，调用方知道吗？」——不知道。异常要么进 handler（`void`），
+  要么塞进 Future（`get()` 才抛）。回滚发生了，但没有任何人收到通知。
+- 「为什么不是事务在外层？」——如果事务在外层，事务会绑定在调用线程上，
+  子线程执行时 `TransactionSynchronizationManager` 是空的，方法体里的 `@Transactional` 等于没有。
+  框架选「异步在外」正是为了让内层的 `@Transactional` 还能生效。
+- 「这个顺序能改吗？」——`setBeforeExistingAdvisors(false)` 可以改（`AbstractAdvisingBeanPostProcessor:55`），
+  但 `AsyncAnnotationBeanPostProcessor` 在构造器里写死了 `true`，没有 setter 暴露出来。
+
+**项目里的实际案例：**
+
+> 讲稿模板：一个「异步扣库存」的方法上同时标了两个注解，同事以为事务没生效，
+> 结果加了个 `TransactionTemplate` 包了一层 —— 变成两个事务，重复扣。
+> 用事务电表看 `begin` 的线程名，一条就够：`begin#1 [async-1]`，本来就有事务。
+> 落点：**判断事务有没有，看 begin 在哪条线程上开，别看注解有几个。**

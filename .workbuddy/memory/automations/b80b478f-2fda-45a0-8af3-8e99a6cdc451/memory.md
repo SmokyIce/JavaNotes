@@ -481,3 +481,24 @@
 - 下次起点：**W08 Day 2 = 异步 + 事务边界**（子线程 `isActualTransactionActive()` 为 false；三种接法；`void` 的异常去向）。
 - 本次坑：① 改 MILESTONES 表格行时 `old_string` 只截了行首，把 W07 Day 5 那行拆断（12-02 同款复发）→ 用脚本按锚点修复，
   以后长表格行必须带整行边界；② `MEMORY.md` 已 18 KB，下次执行顺手机压一次。
+
+## 2026-12-09（第二十八次执行 · W08 Day 2 异步 + 事务边界）
+- 开工回归：清空重编 w07（22 文件 / 73 class，major 61）+ 跑 9 个入口，全 exit=0、行数
+  49/76/50/61/41/170/142/81 与 12-07 一致、`BoardCheck` 60/60；w08 Day 1 两入口（47/38 行）正常。
+- **抓到并修掉一个跨工程遗留**：`ErasureProof.java` 实际躺在 `w01-collections/src/main/java/com/newt/java48/w02/day1/`，
+  而 `w02-generics-stream/sources.txt` 引的是自己目录 → `javac` 报「找不到文件」，w02 整个工程编不过。
+  `git mv` 回位、删 w01 空目录，w02 16 入口全绿。**「空目录扫描」查不出「源文件放错工程」**，回归要顺带编译相邻工程。
+- 推进 W08 Day 2：新建 `day2/{AsyncTx,AsyncErrors}` + `app/{OrderService,AsyncWorker}` +
+  `support/{AppCfg,Db,TxMeter,ConnTag,Reading}`（9 个 java，工程合计 13 java / 22 class）。
+  产出 `day2-result.txt`（108 行，2 入口 exit=0，去时间戳后连跑两遍一致）。
+- 三条结论：① 子线程 `active=false`、绑定 null → 看不见外层未提交行、自己写的行 autocommit 落地（账本 `[1,2,201]`）；
+  ② `@Async`+`@Transactional` 同一方法时**异步在外层、事务在内层**（`AsyncAnnotationBeanPostProcessor:91-93` +
+  `AbstractAdvisingBeanPostProcessor:76-77`），实测 begin/commit 线程名都是 `async-1`；③ `void` 的异常只进
+  `SimpleAsyncUncaughtExceptionHandler` 一条 ERROR（catch 在 `AsyncExecutionInterceptor:123-125`），数据不回滚。
+- 同步：W08 笔记（Day 2 整节 7 小节 + 勾三格 + 踩坑 +3 → 8 + 面试 +5 → 15 + 参考要点 Q4/Q5 + 打卡 12-09）、
+  README（§四 Day 2 六小节 + 目录树 + 坑 +3 + 待办）、`Spring.md` 31 → **33**、`today.md`（12-09 + 下一时间盒）、
+  `MILESTONES.md`（进展行 + Day 2 段 + 下一时间盒）、`MEMORY.md` 18 KB → **13 KB**（按主题合并硬教训）、`2026-12-09.md`。
+- 下次起点：**W08 Day 3 = 收尾封板**（补 `ThreadLocal`/`RequestContextHolder` 量化 + 七条结论写成断言 +
+  标 🟩 + `PROGRESS` 8/48 + 开 W09 MySQL 索引）。⚠️ 断言里不许写会抖的值（线程序号、`conn#N`、毫秒、CGLIB 哈希）。
+- 本次计数自查：文档里先写「面试 +6 → 16 条」「8 个 java」，用命令数是 15 条 / 9 个文件，已改回 ——
+  **条数/文件数一律用命令数，别按增量推算**（老毛病第三次）。
