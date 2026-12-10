@@ -1,0 +1,132 @@
+##### W08 Day 3 · 源码对照（spring-web / spring-context / spring-core 的 5.3.39-sources.jar + JDK 17 src.zip）
+##### 行号是源码文件里的真实行号；这一天的结论只靠三件事：holder 声不声明成 inheritable、什么时候抄、谁来搬
+
+===== A. 请求上下文的两个 holder：一个普通 ThreadLocal，一个可继承（默认用的是前者）
+      RequestContextHolder.java:50-55
+
+  50| 	private static final ThreadLocal<RequestAttributes> requestAttributesHolder =
+  51| 			new NamedThreadLocal<>("Request attributes");
+  52| 
+  53| 	private static final ThreadLocal<RequestAttributes> inheritableRequestAttributesHolder =
+  54| 			new NamedInheritableThreadLocal<>("Request context");
+  55| 
+
+===== B. set 时二选一：写了 inheritable 才进可继承那个，同时把另一个清掉
+      RequestContextHolder.java:82-93
+
+  82| 	public static void setRequestAttributes(@Nullable RequestAttributes attributes, boolean inheritable) {
+  83| 		if (attributes == null) {
+  84| 			resetRequestAttributes();
+  85| 		}
+  86| 		else {
+  87| 			if (inheritable) {
+  88| 				inheritableRequestAttributesHolder.set(attributes);
+  89| 				requestAttributesHolder.remove();
+  90| 			}
+  91| 			else {
+  92| 				requestAttributesHolder.set(attributes);
+  93| 				inheritableRequestAttributesHolder.remove();
+
+===== C. get 时先查不可继承那个，查不到才看可继承 —— 所以 C1 读 null、C3 读得到
+      RequestContextHolder.java:104-110
+
+ 104| 	public static RequestAttributes getRequestAttributes() {
+ 105| 		RequestAttributes attributes = requestAttributesHolder.get();
+ 106| 		if (attributes == null) {
+ 107| 			attributes = inheritableRequestAttributesHolder.get();
+ 108| 		}
+ 109| 		return attributes;
+ 110| 	}
+
+===== D. 唯一的钩子：TaskDecorator，注释里写清「包一层，跑完还是原来的 run」
+      TaskDecorator.java:44-58
+
+  44| 	/**
+  45| 	 * Decorate the given {@code Runnable}, returning a potentially wrapped
+  46| 	 * {@code Runnable} for actual execution, internally delegating to the
+  47| 	 * original {@link Runnable#run()} implementation.
+  48| 	 * @param runnable the original {@code Runnable}
+  49| 	 * @return the decorated {@code Runnable}
+  50| 	 */
+  51| 	Runnable decorate(Runnable runnable);
+  52| 
+  53| }
+
+===== E. 装饰动作挂在 execute() 的覆写上 —— decorate() 由提交方线程调用，run() 由工作线程执行
+      ThreadPoolTaskExecutor.java:252-272
+
+ 252| 	protected ExecutorService initializeExecutor(
+ 253| 			ThreadFactory threadFactory, RejectedExecutionHandler rejectedExecutionHandler) {
+ 254| 
+ 255| 		BlockingQueue<Runnable> queue = createQueue(this.queueCapacity);
+ 256| 
+ 257| 		ThreadPoolExecutor executor;
+ 258| 		if (this.taskDecorator != null) {
+ 259| 			executor = new ThreadPoolExecutor(
+ 260| 					this.corePoolSize, this.maxPoolSize, this.keepAliveSeconds, TimeUnit.SECONDS,
+ 261| 					queue, threadFactory, rejectedExecutionHandler) {
+ 262| 				@Override
+ 263| 				public void execute(Runnable command) {
+ 264| 					Runnable decorated = taskDecorator.decorate(command);
+ 265| 					if (decorated != command) {
+ 266| 						decoratedTaskMap.put(decorated, command);
+ 267| 					}
+ 268| 					super.execute(decorated);
+ 269| 				}
+ 270| 			};
+ 271| 		}
+ 272| 		else {
+
+===== F. 两条提交路径最后都落到 execute()：submit(task) 交出去之前同样会被装饰
+      ThreadPoolTaskExecutor.java:369-382
+
+ 369| 	public void execute(Runnable task, long startTimeout) {
+ 370| 		execute(task);
+ 371| 	}
+ 372| 
+ 373| 	@Override
+ 374| 	public Future<?> submit(Runnable task) {
+ 375| 		ExecutorService executor = getThreadPoolExecutor();
+ 376| 		try {
+ 377| 			return executor.submit(task);
+ 378| 		}
+ 379| 		catch (RejectedExecutionException ex) {
+ 380| 			throw new TaskRejectedException("Executor [" + executor + "] did not accept task: " + task, ex);
+ 381| 		}
+ 382| 	}
+
+===== G. JDK 端：inheritableThreadLocals 只在新线程构造时抄一次，之后再也不会更新
+      Thread.java:450-458
+
+ 450|         else
+ 451|             this.contextClassLoader = parent.contextClassLoader;
+ 452|         this.inheritedAccessControlContext =
+ 453|                 acc != null ? acc : AccessController.getContext();
+ 454|         this.target = target;
+ 455|         setPriority(priority);
+ 456|         if (inheritThreadLocals && parent.inheritableThreadLocals != null)
+ 457|             this.inheritableThreadLocals =
+ 458|                 ThreadLocal.createInheritedMap(parent.inheritableThreadLocals);
+
+===== H. 抄的是「父线程此刻的值」，抄完整份拷贝 —— 池线程复用后不会重抄
+      ThreadLocal.java:275-281
+
+ 275|     static ThreadLocalMap createInheritedMap(ThreadLocalMap parentMap) {
+ 276|         return new ThreadLocalMap(parentMap);
+ 277|     }
+ 278| 
+ 279|     /**
+ 280|      * Method childValue is visibly defined in subclass
+ 281|      * InheritableThreadLocal, but is internally defined here for the
+
+===== I. 想改抄的规则只能覆写 childValue，但「什么时候抄」这件事改不了
+      InheritableThreadLocal.java:71-74 / 90-93
+
+  71|     protected T childValue(T parentValue) {
+  72|         return parentValue;
+  73|     }
+  74| 
+  90|     void createMap(Thread t, T firstValue) {
+  91|         t.inheritableThreadLocals = new ThreadLocalMap(this, firstValue);
+  92|     }
+  93| }

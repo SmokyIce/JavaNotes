@@ -1,0 +1,221 @@
+##### W08 Day 3 · 实测快照（JDK 17.0.12 + Spring 5.3.39 + H2 2.2.224 + spring-web 5.3.39 + Windows）
+##### 生成命令：java -Dsun.stdout.encoding=UTF-8 -cp "out;lib/*" <类名>
+##### 注意：JUL 日志里的日期、CGLIB 类名里的 $$<hash>、线程序号每次运行都会变，别当固定值引用。
+#####       快照里的 SEVERE 那条是「void 异步抛异常」故意造的，它是证据，不是失败。
+
+==================== 1. ContextProbe：上下文过不过得去 ====================
+══ W08 Day 3 · 上下文过不过得去 ══
+A 普通 ThreadLocal ｜ B InheritableThreadLocal（纯 Java）｜ C RequestContextHolder 与 TaskDecorator
+
+
+──────── A · 普通 ThreadLocal：换线程就是换了一份 ────────
+    [main ] set 之后自己读：订单#42  在 main 上（对照：变量本身没坏）
+    [A1 异步里读同一个变量]             读到=null          在 ctx-1 上
+    [A2 异步线程里自己 set 再读]        读到=异步自己设的  在 ctx-1 上
+
+    两句读下来：null 不是「被清空」，是这条线程从来没设过；
+    在子线程里自己设，照样读得到 —— 说明变量本身没问题，问题在「谁设的」。
+
+──────── B · InheritableThreadLocal：只抄一次，抄的是「建线程那一刻」的值 ────────
+    [B1 ] 先 set 再 new Thread   → main-v1（建线程时抄到了）
+    [B2 ] 池线程建好之后才 set  → null（建线程时 main 身上没有值）
+    [B3 ] 池复用：第一个任务读到 task-1，main 改成 task-2 后第二个任务读到 task-1
+           第二个任务拿到的是上一条任务的上下文，而且永远不会自己更新 ——
+           这比 null 更糟：null 会当场报错，脏值会安静地把 A 用户的 traceId 写进 B 用户的日志。
+
+    所以「搞个 InheritableThreadLocal 自动继承」不是解法：线程池会复用线程，
+    继承只发生在创建那一刻，之后再也不更新。
+
+──────── C · Spring Web 的请求上下文：默认不可继承，三种救法只有一种稳 ────────
+    [main ] 请求上下文里的 traceId=req-42
+    [C1 默认（不可继承）]               读到=null          在 ctx-1 上
+    [C2 改成可继承（池线程已存在）]     读到=null          在 ctx-1 上
+           线程建好了再改成 inheritable，来不及 —— 继承是建线程时的一次性动作。
+    [C3 可继承 + 全新池（线程还没建）]  读到=req-44        在 fresh-1 上
+           这一格能过，但靠的是「线程恰好还没建」，线上没有任何东西保证这件事。
+    [C4 TaskDecorator 搬运]             读到=req-45        在 dec-1 上
+    [C4 再跑一次（池线程复用）]         读到=req-45        在 dec-1 上
+           第二次还是 req-45 而不是上一次的残留 —— finally 里那句 reset 就是干这个的。
+
+──────── 三种变量，三种命运 ────────
+变量                      新线程读到    池复用后      能不能靠它传上下文
+ThreadLocal               null          null          不能
+InheritableThreadLocal    建线程时的值  脏值（旧的）  不能，而且更危险
+RequestContextHolder      null          null          不能（要配 TaskDecorator）
+
+一句话：上下文不跨线程，这不是 Spring 的选择，是 ThreadLocal 的定义。
+要过去只有三种写法 —— TaskDecorator 显式搬 / 提交后再发（Day 2 的 afterCommit）/任务自己重新取一份；没有第四种。
+
+==================== 2. AsyncBoard：20 条断言（FAIL 即 exit=1） ====================
+W08 封板自检 · Spring 5.3.39 / JDK 17.0.12
+20 条断言：形态 4 / 默认执行器 4 / 事务边界 6 / 异常去向 3 / 上下文 3
+断言里不写会抖的值：线程序号、conn#N、毫秒数、CGLIB 哈希
+
+=== S1 四种形态 · 判据只有「方法体在哪个线程」 ===
+    0ms  A              [main                      ] 方法体开始，睡 30ms
+   51ms  A              [main                      ] 方法体结束
+    ✓ S1-1 没开 @EnableAsync：无代理，方法体在 main   proxy=false body=main
+12月 10, 2026 9:58:28 上午 org.springframework.aop.interceptor.AsyncExecutionAspectSupport getDefaultExecutor
+信息: No task executor bean found for async processing: no bean of type TaskExecutor and no bean named 'taskExecutor' either
+  191ms  B              [SimpleAsyncTaskExecutor-1 ] 方法体开始，睡 30ms
+  224ms  B              [SimpleAsyncTaskExecutor-1 ] 方法体结束
+    ✓ S1-2 外部调用：有代理，方法体不在 main（默认执行器）   proxy=true body=SimpleAsyncTaskExecutor-1
+  236ms  C              [main                      ] 外部方法（无注解）开始，this 是不是代理：false
+  236ms  C/self         [main                      ] 方法体开始，睡 30ms
+  267ms  C/self         [main                      ] 方法体结束
+  268ms  C              [main                      ] 外部方法已经把 this.fast() 调完了
+    ✓ S1-3 自调用 this.fast()：引用是代理，但方法体仍在 main   proxy=true body=main
+  278ms  D              [main                      ] final 方法体开始，this.cost = 0（空壳上的默认值）
+  278ms  D              [main                      ] 方法体开始，睡 0ms
+  279ms  D              [main                      ] 方法体结束
+    ✓ S1-4 final 方法：代理在，但调用当场就完成、方法体在 main（空壳 sleep(0)）   proxy=true doneAtCall=true body=main
+=== S2 默认执行器 · 看线程名和线程数，不看速度 ===
+12月 10, 2026 9:58:29 上午 org.springframework.aop.interceptor.AsyncExecutionAspectSupport getDefaultExecutor
+信息: No task executor bean found for async processing: no bean of type TaskExecutor and no bean named 'taskExecutor' either
+  299ms  T2             [SimpleAsyncTaskExecutor-3 ] 方法体开始，睡 60ms
+  299ms  T3             [SimpleAsyncTaskExecutor-4 ] 方法体开始，睡 60ms
+  299ms  T0             [SimpleAsyncTaskExecutor-1 ] 方法体开始，睡 60ms
+  299ms  T1             [SimpleAsyncTaskExecutor-2 ] 方法体开始，睡 60ms
+  300ms  T7             [SimpleAsyncTaskExecutor-8 ] 方法体开始，睡 60ms
+  300ms  T6             [SimpleAsyncTaskExecutor-7 ] 方法体开始，睡 60ms
+  300ms  T5             [SimpleAsyncTaskExecutor-6 ] 方法体开始，睡 60ms
+  299ms  T4             [SimpleAsyncTaskExecutor-5 ] 方法体开始，睡 60ms
+  360ms  T3             [SimpleAsyncTaskExecutor-4 ] 方法体结束
+  360ms  T1             [SimpleAsyncTaskExecutor-2 ] 方法体结束
+  360ms  T0             [SimpleAsyncTaskExecutor-1 ] 方法体结束
+  360ms  T2             [SimpleAsyncTaskExecutor-3 ] 方法体结束
+  375ms  T4             [SimpleAsyncTaskExecutor-5 ] 方法体结束
+  375ms  T5             [SimpleAsyncTaskExecutor-6 ] 方法体结束
+  375ms  T6             [SimpleAsyncTaskExecutor-7 ] 方法体结束
+  375ms  T7             [SimpleAsyncTaskExecutor-8 ] 方法体结束
+    ✓ S2-1 没有 TaskExecutor：8 个任务开 8 条线程，名字是 SimpleAsyncTaskExecutor-   threads=8 名字前缀=SimpleAsyncTaskExecutor-1
+  402ms  T1             [biz-2                     ] 方法体开始，睡 60ms
+  402ms  T0             [biz-1                     ] 方法体开始，睡 60ms
+  464ms  T1             [biz-2                     ] 方法体结束
+  464ms  T2             [biz-2                     ] 方法体开始，睡 60ms
+  468ms  T0             [biz-1                     ] 方法体结束
+  468ms  T3             [biz-1                     ] 方法体开始，睡 60ms
+  529ms  T2             [biz-2                     ] 方法体结束
+  529ms  T3             [biz-1                     ] 方法体结束
+  530ms  T4             [biz-2                     ] 方法体开始，睡 60ms
+  530ms  T5             [biz-1                     ] 方法体开始，睡 60ms
+  592ms  T4             [biz-2                     ] 方法体结束
+  592ms  T5             [biz-1                     ] 方法体结束
+  592ms  T6             [biz-2                     ] 方法体开始，睡 60ms
+  592ms  T7             [biz-1                     ] 方法体开始，睡 60ms
+  654ms  T6             [biz-2                     ] 方法体结束
+  668ms  T7             [biz-1                     ] 方法体结束
+    ✓ S2-2 唯一 TaskExecutor（2 线程）：只有 2 条线程名，结束后还活着 2 条   threads=[biz-1, biz-2] alive=2
+12月 10, 2026 9:58:29 上午 org.springframework.aop.interceptor.AsyncExecutionAspectSupport getDefaultExecutor
+信息: More than one TaskExecutor bean found within the context, and none is named 'taskExecutor'. Mark one of them as primary or name it 'taskExecutor' (possibly as an alias) in order to use it for async processing: [poolA, poolB]
+  691ms  T2             [SimpleAsyncTaskExecutor-3 ] 方法体开始，睡 60ms
+  691ms  T3             [SimpleAsyncTaskExecutor-4 ] 方法体开始，睡 60ms
+  691ms  T0             [SimpleAsyncTaskExecutor-1 ] 方法体开始，睡 60ms
+  691ms  T1             [SimpleAsyncTaskExecutor-2 ] 方法体开始，睡 60ms
+  691ms  T6             [SimpleAsyncTaskExecutor-7 ] 方法体开始，睡 60ms
+  691ms  T7             [SimpleAsyncTaskExecutor-8 ] 方法体开始，睡 60ms
+  691ms  T5             [SimpleAsyncTaskExecutor-6 ] 方法体开始，睡 60ms
+  691ms  T4             [SimpleAsyncTaskExecutor-5 ] 方法体开始，睡 60ms
+  752ms  T2             [SimpleAsyncTaskExecutor-3 ] 方法体结束
+  752ms  T3             [SimpleAsyncTaskExecutor-4 ] 方法体结束
+  752ms  T0             [SimpleAsyncTaskExecutor-1 ] 方法体结束
+  760ms  T7             [SimpleAsyncTaskExecutor-8 ] 方法体结束
+  760ms  T1             [SimpleAsyncTaskExecutor-2 ] 方法体结束
+  760ms  T4             [SimpleAsyncTaskExecutor-5 ] 方法体结束
+  760ms  T6             [SimpleAsyncTaskExecutor-7 ] 方法体结束
+  760ms  T5             [SimpleAsyncTaskExecutor-6 ] 方法体结束
+    ✓ S2-3 两个 TaskExecutor、没 @Primary、没叫 taskExecutor：静默回落，配的池一个没用上   threads=8 名字前缀=SimpleAsyncTaskExecutor-1
+  781ms  T1             [pri-2                     ] 方法体开始，睡 60ms
+  780ms  T0             [pri-1                     ] 方法体开始，睡 60ms
+  841ms  T1             [pri-2                     ] 方法体结束
+  842ms  T2             [pri-2                     ] 方法体开始，睡 60ms
+  853ms  T0             [pri-1                     ] 方法体结束
+  854ms  T3             [pri-1                     ] 方法体开始，睡 60ms
+  915ms  T2             [pri-2                     ] 方法体结束
+  915ms  T3             [pri-1                     ] 方法体结束
+  916ms  T5             [pri-1                     ] 方法体开始，睡 60ms
+  916ms  T4             [pri-2                     ] 方法体开始，睡 60ms
+  976ms  T5             [pri-1                     ] 方法体结束
+  977ms  T6             [pri-1                     ] 方法体开始，睡 60ms
+  977ms  T4             [pri-2                     ] 方法体结束
+  978ms  T7             [pri-2                     ] 方法体开始，睡 60ms
+ 1040ms  T6             [pri-1                     ] 方法体结束
+ 1040ms  T7             [pri-2                     ] 方法体结束
+    ✓ S2-4 两个 TaskExecutor + @Primary：用 pri- 那个，2 条线程复用   threads=[pri-1, pri-2] alive=2
+=== S3 事务边界 · 子线程脚下有什么、看得见谁、带不走谁 ===
+    [外层 ] 线程=main     active=true  事务名=com.newt.java48.w08.day2.app.OrderService.placeThenAsync 连接=conn#1
+    [外层 ] 写入 101（未提交）；本连接能看到 3 行
+    [异步 ] 线程=async-1  active=false 事务名=null      绑定=null      写入=conn#2
+    [异步 ] 自己开 conn#2 写入 201；写之前看到的 id=[1, 2]，写之后=[1, 2, 201]
+    [外层 ] 异步回来（线程=async-1），active 仍是 true
+    ✓ S3-1 A 事务中间发：异步里 active=false   active=false
+    ✓ S3-2 A 事务中间发：异步线程没有绑定连接   bound=null
+    ✓ S3-3 A 事务中间发：外层回滚带走 101，带不走异步写的 201   账本=[1, 2, 201]
+    [外层 ] 线程=main     active=true  连接=conn#3
+    [外层 ] 写入 102，注册 afterCommit 回调（此刻还没提交）
+    [提交后] 线程=main     active=true  已提交的 id=[1, 2, 102]
+    [异步 ] 线程=async-2  active=false 事务名=null      绑定=null      写入=conn#4
+    [异步 ] 自己开 conn#4 写入 202；写之前看到的 id=[1, 2, 102]，写之后=[1, 2, 102, 202]
+    [提交后] 异步回来（线程=async-2）
+    ✓ S3-4 B afterCommit 里再发：102 已提交可见，202 也落库（没人能回滚它）   账本=[1, 2, 102, 202]
+    [调用 ] 线程=main     active=false（调用方本来就没事务）
+    [异步 ] 线程=async-1  active=true  事务名=com.newt.java48.w08.day2.app.AsyncWorker.ownTx 绑定=conn#5    写入=conn#5
+    [异步 ] 同一条连接上写入 301：写之前 2 行（看得到自己没提交的）
+    [调用 ] 异步回来（线程=async-1），现在 id=[1, 2, 301]
+    ✓ S3-5 C 同方法两注解：begin 与 commit 的线程名都等于方法体所在线程（async- 前缀）   body=async-1 begin=async-1 commit=async-1
+    ✓ S3-6 C 同方法两注解：异步里 active=true，301 确实提交了   active=true 账本=[1, 2, 301]
+=== S4 异常去向 · 三个返回类型，三个去处 ===
+    [异步 ] 线程=async-1  void 方法体写入了 401，随即抛异常
+12月 10, 2026 9:58:30 上午 org.springframework.aop.interceptor.SimpleAsyncUncaughtExceptionHandler handleUncaughtException
+严重: Unexpected exception occurred invoking async method: public void com.newt.java48.w08.day2.app.AsyncWorker.failVoid(int,java.lang.String,java.util.concurrent.CountDownLatch)
+java.lang.IllegalStateException: void 异步里炸了：board-void
+	at com.newt.java48.w08.day2.app.AsyncWorker.failVoid(AsyncWorker.java:108)
+	at com.newt.java48.w08.day2.app.AsyncWorker$$FastClassBySpringCGLIB$$83fd5a9f.invoke(<generated>)
+	at org.springframework.cglib.proxy.MethodProxy.invoke(MethodProxy.java:218)
+	at org.springframework.aop.framework.CglibAopProxy$CglibMethodInvocation.invokeJoinpoint(CglibAopProxy.java:792)
+	at org.springframework.aop.framework.ReflectiveMethodInvocation.proceed(ReflectiveMethodInvocation.java:163)
+	at org.springframework.aop.framework.CglibAopProxy$CglibMethodInvocation.proceed(CglibAopProxy.java:762)
+	at org.springframework.aop.interceptor.AsyncExecutionInterceptor.lambda$invoke$0(AsyncExecutionInterceptor.java:115)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:264)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1136)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:635)
+	at java.base/java.lang.Thread.run(Thread.java:842)
+
+    ✓ S4-1 返回 void：调用方没有任何异常，401 已落库   latch=true 账本=[1, 2, 401]
+         （上面那行 SEVERE 是异常唯一的去处，属于预期，不是失败）
+    [异步 ] 线程=async-2  Future 方法体开始，随即抛异常
+    ✓ S4-2 返回 Future：get() 抛 ExecutionException，cause 才是原始异常   cause=IllegalStateException: Future 异步里炸了：board-future
+    [异步 ] 线程=async-1  事务里写入 402，随即抛异常
+    ✓ S4-3 返回 Future 且自带事务：402 不在库里，rollback 发生在 async- 线程上   账本=[1, 2] rollback=async-1
+=== S5 上下文 · 普通变量、请求上下文、TaskDecorator ===
+    ✓ S5-1 普通 ThreadLocal：main 上读得到，异步线程读到 null   main=订单#42 async=null
+    ✓ S5-2 RequestContextHolder：main 上有 traceId，异步线程读到 null   main=req-board async=null
+    ✓ S5-3 TaskDecorator：异步线程读得到 traceId，第二次也不串味   第一次=req-carry 第二次=req-carry
+
+──────── 封板清单 ────────
+  通过  S1-1 没开 @EnableAsync：无代理，方法体在 main   (proxy=false body=main)
+  通过  S1-2 外部调用：有代理，方法体不在 main（默认执行器）   (proxy=true body=SimpleAsyncTaskExecutor-1)
+  通过  S1-3 自调用 this.fast()：引用是代理，但方法体仍在 main   (proxy=true body=main)
+  通过  S1-4 final 方法：代理在，但调用当场就完成、方法体在 main（空壳 sleep(0)）   (proxy=true doneAtCall=true body=main)
+  通过  S2-1 没有 TaskExecutor：8 个任务开 8 条线程，名字是 SimpleAsyncTaskExecutor-   (threads=8 名字前缀=SimpleAsyncTaskExecutor-1)
+  通过  S2-2 唯一 TaskExecutor（2 线程）：只有 2 条线程名，结束后还活着 2 条   (threads=[biz-1, biz-2] alive=2)
+  通过  S2-3 两个 TaskExecutor、没 @Primary、没叫 taskExecutor：静默回落，配的池一个没用上   (threads=8 名字前缀=SimpleAsyncTaskExecutor-1)
+  通过  S2-4 两个 TaskExecutor + @Primary：用 pri- 那个，2 条线程复用   (threads=[pri-1, pri-2] alive=2)
+  通过  S3-1 A 事务中间发：异步里 active=false   (active=false)
+  通过  S3-2 A 事务中间发：异步线程没有绑定连接   (bound=null)
+  通过  S3-3 A 事务中间发：外层回滚带走 101，带不走异步写的 201   (账本=[1, 2, 201])
+  通过  S3-4 B afterCommit 里再发：102 已提交可见，202 也落库（没人能回滚它）   (账本=[1, 2, 102, 202])
+  通过  S3-5 C 同方法两注解：begin 与 commit 的线程名都等于方法体所在线程（async- 前缀）   (body=async-1 begin=async-1 commit=async-1)
+  通过  S3-6 C 同方法两注解：异步里 active=true，301 确实提交了   (active=true 账本=[1, 2, 301])
+  通过  S4-1 返回 void：调用方没有任何异常，401 已落库   (latch=true 账本=[1, 2, 401])
+  通过  S4-2 返回 Future：get() 抛 ExecutionException，cause 才是原始异常   (cause=IllegalStateException: Future 异步里炸了：board-future)
+  通过  S4-3 返回 Future 且自带事务：402 不在库里，rollback 发生在 async- 线程上   (账本=[1, 2] rollback=async-1)
+  通过  S5-1 普通 ThreadLocal：main 上读得到，异步线程读到 null   (main=订单#42 async=null)
+  通过  S5-2 RequestContextHolder：main 上有 traceId，异步线程读到 null   (main=req-board async=null)
+  通过  S5-3 TaskDecorator：异步线程读得到 traceId，第二次也不串味   (第一次=req-carry 第二次=req-carry)
+
+  20 / 20 条通过
+
+  五段读下来其实只有一句话：
+  异步换的是「哪条线程干活」，而事务、连接、请求上下文、ThreadLocal 全都挂在原来那条线程上。
+  所以「异步里为什么拿不到 X」不是缺配置，是 X 本来就不跨线程 —— 要过去得自己搬。

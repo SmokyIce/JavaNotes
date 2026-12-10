@@ -16,6 +16,8 @@
 > W07 Day 2 补 Q22 / Q23（四级别到底差在哪 / `isolation` 写了没生效的四种情况）。
 > W07 Day 3 补 Q24 / Q25（`NESTED` 怎么实现、怎么和 `REQUIRES_NEW` 选 / 四种「不干活」的传播各差在哪）。
 > W08 Day 1 补 Q30 / Q31（`@Async` 失效的三种形态与三个判据 / 默认执行器是谁、为什么配了池还没用上）。
+> W08 Day 3 补 Q34 / Q35（上下文为什么不跨线程、可继承的那个为什么靠不住 / 「异步没生效」的四步排查顺序）。
+> （Q32 / Q33 是 W08 Day 2 补的：事务里发异步为什么「回滚了还多一条」、两个注解写一个方法谁在外层。）
 > 「项目案例」是按常见场景写的**讲稿模板**，细节和数字换成自己项目里的真实版本再背。
 
 ## 题目
@@ -1626,3 +1628,109 @@ D final       true     1        true    main                      同步跑完�
 > 结果加了个 `TransactionTemplate` 包了一层 —— 变成两个事务，重复扣。
 > 用事务电表看 `begin` 的线程名，一条就够：`begin#1 [async-1]`，本来就有事务。
 > 落点：**判断事务有没有，看 begin 在哪条线程上开，别看注解有几个。**
+
+---
+
+### 34. 异步方法里 `ThreadLocal` 和请求上下文还在吗？用 `InheritableThreadLocal` 自动继承行不行？
+
+**我的回答（自己的话）：**
+
+不在。`ThreadLocal` 的语义是「每条线程一份」，新线程第一次读拿到的是**初始值 `null`** ——
+不是「值被清空了」，是从来没设过。所以挂在当前线程上的东西全都会消失：
+事务连接、`readonly` 标记、traceId、`SecurityContext`、`RequestContextHolder`，一个不剩。
+
+`InheritableThreadLocal` 也不是解法。它只在**新建线程**那一刻抄一次父线程的值
+（JDK `Thread.java:456-458` → `ThreadLocal.createInheritedMap`），线程池的线程是复用的，
+之后再也不更新。实测三种时机：
+
+| 时机 | 读到什么 |
+| :--- | :--- |
+| 先 set，再 `new Thread` | `main-v1`（建线程时抄到了） |
+| 池线程先建好，之后才 set | `null`（建线程时父线程没有值） |
+| 池里两次任务之间改值 | `task-1`（旧值，永远不更新） |
+
+第三种最坑：它比 `null` 危险得多。`null` 会当场报错；脏值会安静地把 A 用户的 traceId 写进 B 用户的日志，
+压测或者并发一上来才暴露。
+
+`RequestContextHolder` 同款问题：默认那个 holder 是 `NamedThreadLocal`（`:50-51`），
+只有显式 `setRequestAttributes(attrs, true)` 才走可继承的那个（`:53-54`）；
+而且「池线程已经建好之后」再改也来不及。
+
+**唯一的稳定做法是 `TaskDecorator`：**
+
+```java
+TaskDecorator carry = task -> {
+    RequestAttributes captured = RequestContextHolder.getRequestAttributes(); // 提交方线程抓
+    return () -> {
+        RequestContextHolder.setRequestAttributes(captured);                  // 工作线程放
+        try { task.run(); }
+        finally { RequestContextHolder.resetRequestAttributes(); }            // 跑完清
+    };
+};
+```
+
+能成的原理在 `ThreadPoolTaskExecutor.initializeExecutor:252-272`：它覆写了 `execute()`，
+先 `decorate(command)` 再 `super.execute(...)`；`decorate()` 是在**提交任务的那条线程**上跑的，
+所以能顺手抓住提交方的上下文。顺带一条：`submit()` 最后也走 `execute()`，
+所以 `@Async` 返回 `Future` 同样会被装饰。
+
+**面试官可能追问：**
+
+- 「为什么 `finally` 里必须清？」——线程池复用线程。不清就把这次请求的 traceId 留给下一个任务，
+  正好复现上面那张表的第三行。实测不清的时候，第二个任务读到的还是第一次的值。
+- 「MDC 里的 traceId 也一样吗？」——一样。Logback 的 MDC 底层也是 `ThreadLocal`（`MDCAdapter`），
+  所以要么装饰器里一起搬，要么每个任务自己 `MDC.put` 一次。
+- 「Spring 有没有内置的搬运工？」——没有开箱即用的。`TaskDecorator` 是给你留的钩子，
+  内容得自己写，因为「哪些上下文要传」只有业务知道。
+
+**项目里的实际案例：**
+
+> 讲稿模板：异步导出的报表里，日志全是别人的 traceId。查出来是异步线程没有请求上下文，
+> 而日志模板里 `%X{traceId}` 读到的是池线程上一单的残留。
+> 加了一个 `TaskDecorator`（抓 / 放 / 清三步），问题消失。
+> 落点：**上下文要么显式搬，要么就别指望 —— 靠「可继承」等于靠运气。**
+
+---
+
+### 35. 线上说「`@Async` 没生效」，你按什么顺序查？
+
+**我的回答（自己的话）：**
+
+按「代理 → 线程 → 执行器 → 业务」四步，前三步走完再谈业务。每一步都有一个不会说谎的读数：
+
+| 步 | 看什么 | 不正常的样子 | 说明什么 |
+| --: | :--- | :--- | :--- |
+| 1 | `AopUtils.isAopProxy(bean)` | `false` | 容器压根没装后处理器（`@EnableAsync` 没写 / 写在了不生效的配置上） |
+| 2 | 方法体里的线程名 | 还是 `main` | 代理在，但调用进不去：`this.xxx()` 自调用，或者方法是 `final` / 非 `public` |
+| 3 | 线程名前缀 | `SimpleAsyncTaskExecutor-` | 池没生效（多个 `TaskExecutor` 又没 `@Primary`、没叫 `taskExecutor`），静默回落 |
+| 4 | 业务与事务 | —— | 前三步没走完，讨论「事务怎么没过去」没有意义 |
+
+第 2 步最容易看错，因为**耗时也会骗人**：`final` 方法跑在 CGLIB 空壳上，`this.cost` 读到 0，
+`sleep(0)` 立刻返回，`callMs=1`、`isDone=true`，看起来比真异步还干净。所以判据只能是线程名。
+
+**四种形态的读数特征（实测）：**
+
+| 形态 | `proxy` | 方法体线程 | 断在哪一层 |
+| :--- | :--- | :--- | :--- |
+| 没开 `@EnableAsync` | `false` | `main` | 容器 |
+| 自调用 `this.fast()` | `true` | `main` | 引用 |
+| `final` 方法 | `true` | `main` | 方法（覆写不了） |
+| 正常外部调用 | `true` | `SimpleAsyncTaskExecutor-N` / 池线程 | —— |
+
+**面试官可能追问：**
+
+- 「第 3 步为什么看前缀而不是看配置？」——因为配置可能写了但没被选中。
+  实测两个 `TaskExecutor`、都没叫 `taskExecutor`、也没 `@Primary` 时，8 个任务开了 8 条
+  `SimpleAsyncTaskExecutor-`，配的池一次都没进，日志里只有一句 INFO。
+  线程名是唯一能一眼看出「到底谁在干活」的东西。
+- 「那为什么不能看总耗时？」——同一个坑：没池反而更快（8 条线程并行 153ms，2 线程池 577ms）。
+  速度差的方向和「配置生效」的方向可以完全相反。
+- 「怎么防回归？」——把这几条写成断言（`exit=1`）。W08 的封板自检就是这么做的：
+  形态 4 条 / 执行器 4 条 / 事务 6 条 / 异常 3 条 / 上下文 3 条，共 20 条，改代码或换小版本时它会替你报警。
+
+**项目里的实际案例：**
+
+> 讲稿模板：同事说「加了 `@Async` 没效果」。三步走完：
+> `isAopProxy=true`（说明注解被看见了）→ 线程名是 `main`（说明调用没进代理）→
+> 看代码：同一个类里 `this.send()` 调的。改成注入自己 / 拆到另一个 Bean，一次就好了。
+> 落点：**先证明「进没进代理」，再谈「池对不对」，最后才谈业务。**

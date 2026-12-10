@@ -8,7 +8,7 @@
 
 ## 一、怎么跑（本机没有 Maven）
 
-`lib/` 里 **11 个 jar，和 W07 一模一样，本周没有新增依赖**：
+`lib/` 里 **12 个 jar**：前 11 个和 W07 一模一样，Day 3 补了第 12 个 `spring-web`（`RequestContextHolder` 在它里面）。
 
 | jar | 大小 | 本周用得上吗 |
 | :--- | ---: | :--- |
@@ -23,6 +23,7 @@
 | `spring-tx` | 333,512 B | Day 2 起用（异步 + 事务的边界） |
 | `spring-jdbc` | 428,714 B | Day 2 起用 |
 | `h2-2.2.224` | 2,614,933 B | Day 2 起用（要用真库量「`ThreadLocal` 断了」） |
+| `spring-web` | 1,660,324 B | **Day 3 新加**（`RequestContextHolder` / `RequestAttributes`；不引 servlet-api） |
 
 ```bash
 export PATH="/c/Program Files/Java/jdk-17/bin:$PATH"   # 必须先固定 17
@@ -30,13 +31,15 @@ export PATH="/c/Program Files/Java/jdk-17/bin:$PATH"   # 必须先固定 17
 ./run.sh DefaultExecutor     # Day 1：不指定 executor 时，活交给谁
 ./run.sh AsyncTx             # Day 2：三种接法，事务到底跟没跟过去
 ./run.sh AsyncErrors         # Day 2：void 的异常去哪了
+./run.sh ContextProbe        # Day 3：上下文过不过得去（三种变量，三张读数）
+./run.sh AsyncBoard          # Day 3：封板自检，20 条断言，FAIL 即 exit=1
 ```
 
 ## 二、目录
 
 ```text
 w08-spring-async/
-├── lib/                                11 个 jar（同 W07）
+├── lib/                                12 个 jar（W07 的 11 个 + spring-web）
 ├── src/main/java/com/newt/java48/w08/day1/
 │   ├── AsyncShapes.java                四种形态 + 三个读数汇总表
 │   ├── DefaultExecutor.java            四组容器：没有池 / 一个池 / 两个池 / 两个池+Primary
@@ -56,9 +59,22 @@ w08-spring-async/
 │       ├── TxMeter.java                事务电表：begin/commit/rollback 记线程名
 │       ├── ConnTag.java                给连接发稳定编号 conn#N（哈希每次跑都变，不能用）
 │       └── Reading.java                一次异步调用的四个读数
+├── src/main/java/com/newt/java48/w08/day3/
+│   ├── ContextProbe.java               上下文过不过得去（普通 / 可继承 / 请求上下文 / 装饰器）
+│   ├── AsyncBoard.java                 封板自检：20 条断言，FAIL 即 exit=1
+│   ├── app/
+│   │   └── CtxJob.java                 三个变量各一个读法，返回「值 + 线程名」
+│   └── support/
+│       ├── CtxCfg.java                 对照组：配了池，但没有任何传递上下文的补丁
+│       ├── FreshCfg.java               同一个池，线程前缀换成 fresh-（为了区分「是不是同一条线程」）
+│       ├── DecoCfg.java                补丁组：TaskDecorator 抓 / 放 / 清
+│       ├── ReqAttrs.java               最小可用的 RequestAttributes（九个方法，不引 servlet）
+│       └── Read.java                   一次读变量的结果：值 + 读它的线程名
 ├── day1-result.txt                     实测快照（91 行，两个入口）
 ├── day1-spring-source.txt              源码对照（8 段，行号与输出对撞）
-└── day2-result.txt                     实测快照（108 行，两个入口）
+├── day2-result.txt                     实测快照（108 行，两个入口）
+├── day3-result.txt                     实测快照（221 行，ContextProbe + 20/20 断言）
+└── day3-spring-source.txt              源码对照（9 段：两个 holder / 装饰点 / JDK 继承三处）
 ```
 
 ## 三、Day 1（2026-12-07）· `@Async` 从哪儿开始
@@ -185,7 +201,55 @@ C 异步自带事务    true           async-1      async-1      -              
 所以「异步里没有事务」不是 Spring 的疏忽，是线程模型的直接结果。
 要跨线程，只能显式传（`TaskDecorator` 复制上下文 / 事务提交后再发 / 异步自己开），没有第四条路。
 
-## 五、坑
+## 五、Day 3（2026-12-10）· 上下文过不过得去
+
+前两天已经证明「事务不会跨线程」。今天不学新注解，只把这件事还原成本质：
+**`ThreadLocal` 按线程存，换线程就是换了一份** —— 事务只是它的一个受害者。
+
+### 1. 三种变量，三种命运（`ContextProbe`）
+
+```text
+变量                    新线程刚建          池复用之后        能不能靠它传上下文
+ThreadLocal             null                null              不能
+InheritableThreadLocal  建线程那一刻的值    上一条任务的脏值  不能，而且更危险
+RequestContextHolder    null                null              不能（要配 TaskDecorator）
+```
+
+- **A 段**：main 上 `set("订单#42")` → 同线程读得到，异步线程读到 `null`；
+  在异步线程里自己 `set` 一次又读得到 —— 说明 **`null` 是「从来没设过」，不是「被清空」**。
+- **B 段**（纯 Java，不拉 Spring）：`B1` 先 set 再 `new Thread` 能抄到；`B2` 池线程先建好再 set 就抄不到；
+  `B3` 池复用读到上一条任务的 `task-1` —— **脏值**，比 `null` 危险，因为它不报错。
+- **C 段**：`RequestContextHolder` 默认 holder 是 `NamedThreadLocal`（`:50-51`），读完是 `null`；
+  改成 `setRequestAttributes(attrs, true)` 走可继承那个（`:53-54`），但池线程已建好照样 `null`（`C2`）；
+  只有「线程还没建」时能抄到（`C3`，前缀换成 `fresh-` 才看得出是另一条线程）；
+  `TaskDecorator` 稳（`C4`，连跑两次都是 `req-45`，不串味）。
+
+### 2. 装饰器为什么能成
+
+`ThreadPoolTaskExecutor.initializeExecutor:252-272` 造 `ThreadPoolExecutor` 时把 `execute()` 覆写了：
+先 `taskDecorator.decorate(command)`，再 `super.execute(decorated)`。
+`decorate()` 在**提交任务的那条线程**上跑，所以能抓住提交方的上下文；包装体在工作线程里执行。
+三步缺一不可：抓（`decorate` 里读）/ 放（工作线程 `set`）/ 清（`finally` 里 `reset`）。
+`submit()` 最后也走 `execute()`（`:376`），所以 `@Async` 返回 `Future` 同样会被装饰。
+
+### 3. 封板：20 条断言（`AsyncBoard`）
+
+| 段 | 条数 | 断什么 |
+| :--- | --: | :--- |
+| S1 四种形态 | 4 | 没开 `@EnableAsync` / 外部调用 / 自调用 / `final`，判据只有方法体线程名 |
+| S2 默认执行器 | 4 | 无池 / 唯一池 / 两池无 `@Primary` / 两池有 `@Primary`，判据是线程名前缀 + 不同线程数 |
+| S3 事务边界 | 6 | `active` / 绑定连接 / 账本里谁在谁不在 / `begin`·`commit` 的线程名 |
+| S4 异常去向 | 3 | `void` 进日志 / `Future` 进 `get()` / 自带事务在子线程回滚 |
+| S5 上下文 | 3 | 普通 `ThreadLocal` / 请求上下文 / `TaskDecorator` |
+
+实测 **20/20**、`exit=0`、连跑三遍一致。`S1-4` 特意把 `cost` 设成 300ms ——
+如果 `final` 方法真被异步了，调用当场就不该完成；实测 `doneAtCall=true`、线程仍是 `main`，
+说明它是空壳上的 `sleep(0)`。**不设这个对照，这一格永远绿，什么都证明不了。**
+
+> ⚠️ 断言里不写会抖的值：`SimpleAsyncTaskExecutor-2` 的序号、`conn#N`、毫秒数、CGLIB 哈希类名。
+> 能断言的只有「相等 / 不相等 / 前缀 / 是否包含」这类稳定事实。
+
+## 六、坑
 
 | 现象 | 原因 | 怎么发现的 | 结论 |
 | :--- | :--- | :--- | :--- |
@@ -196,10 +260,14 @@ C 异步自带事务    true           async-1      async-1      -              
 | Day 2：读数想用「实例字段」带出异步方法，结果读出来是 `null` | `OrderService` 被 CGLIB 代理，通过代理引用读字段读到的是 Objenesis 空壳上的默认值 | 一开始就知道会这样，改用 `AtomicReference` 参数传 | 代理对象的字段不能当「传值通道」；`Future.get()` 才是 |
 | Day 2：`afterCommit` 里 `isActualTransactionActive()` 返回 `true` | 资源清理排在回调之后，`ThreadLocal` 还没清 | 同时看「库里已经能读到 102」才发现事务其实已经提交 | 一个读数不够时，加一个「只能有一种解释」的读数 |
 | Day 2：`conn@1a2b3c` 这种打印没法复述 | identityHashCode 每次跑都变 | 换成 `ConnTag` 发 `conn#1/conn#2` | 快照里只留可复述的读数（和 `$ProxyN`、`$$<hash>` 同一条纪律） |
+| Day 3：初版 B2 / B3 都读到 `main-v1`，像「继承一直生效」 | B1 那段 `itl` 用完没 `remove()`，池线程在 warmup 时抄走了它 | 单独打印「池线程什么时候建」才看出来 | 每段之前 `remove()`；B2 用先建池的顺序，B3 换全新池 |
+| Day 3：`read()` 一开始打的是 `Beat.who()`，每行都显示 `main` | 打的是「打印结果的线程」，不是「读变量的线程」 | 输出和结论明显对不上 | 让被调方把「值 + 线程名」一起返回（`Read`）；读数和结论必须是同一处 |
 
-## 六、待办
+## 七、待办
 
 - [x] Day 2：异步 + 事务的边界 —— 子线程里 `TransactionSynchronizationManager` 是空的，用真库量
 - [x] Day 2：`void` 返回值的异常去哪了（`SimpleAsyncUncaughtExceptionHandler` 只打一行 error）
-- [ ] Day 3：补 `ThreadLocal` / `RequestContextHolder` 的量化（同一个坑的另外两个受害者）+ 收尾封板
+- [x] Day 3：补 `ThreadLocal` / `RequestContextHolder` 的量化（同一个坑的另外两个受害者）+ 收尾封板（20/20）
+- [ ] 接入自己的项目：池生效 / 上下文搬运 / 事务时机，三问清单已写进笔记，真实工程还没接
 - [ ] `pom.xml` 仍未提供（本机无 Maven，`lib/` 手工维护），这条从 W05 挂到现在
+- [ ] `readOnly` 只对 H2 成立，换 MySQL 要重跑 W07 的 S7（历史遗留，别当成通用结论）

@@ -5,11 +5,12 @@
 #        ./run.sh DefaultExecutor     -> 短名，按 class 位置解析（day1..day5）
 #        ./run.sh day1.AsyncShapes    -> 全名
 #
-#  依赖：lib/ 里 11 个 jar，和 W07 完全一样，没有新增：
+#  依赖：lib/ 里 12 个 jar：
 #    Spring 5.3.39 八个（core/beans/context/expression/aop/jcl + tx + jdbc）
 #    + javax.annotation-api（JDK 11+ 没有 javax.annotation）
 #    + aspectjweaver-1.9.7（切点解析）
-#    + h2-2.2.224（Day 2 才用得上，先带着，免得换项目时又要下）
+#    + h2-2.2.224（Day 2 起用）
+#    + spring-web-5.3.39（Day 3 起用，RequestContextHolder 在它里面）
 # ============================================================
 set -e
 cd "$(dirname "$0")"

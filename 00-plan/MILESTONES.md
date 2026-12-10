@@ -51,8 +51,8 @@ daily: 60 分钟
 | :--- | :--- | :--- | :--: |
 | **M0 · 收尾** | 把 W01 剩余做完，找回手感 | 见下方「M0 待办」全部勾掉 | ✅ 已封板 2026-10-27 |
 | **M1 · Java 地基** | 集合 / 泛型 / 并发 / 线程池，能讲原理 | 4 份笔记 + 4 个可运行工程 + 8 道面试题进题库 | ✅ 已封板 2026-11-20 |
-| **M2 · Spring 内核** | 事务 / AOP / 异步，能解释失效场景 | 4 份笔记 + 4 个可运行 Demo + 6 道面试题 | 🟨 进行中 |
-| **M3 · 数据层** | MySQL 索引 / EXPLAIN / 锁 + Redis 基础 | 3 份笔记 + 10 条 EXPLAIN 案例 + Redis Demo | ⬜ |
+| **M2 · Spring 内核** | 事务 / AOP / 异步，能解释失效场景 | 4 份笔记 + 4 个可运行 Demo + 6 道面试题 | ✅ 已封板 2026-12-10 |
+| **M3 · 数据层** | MySQL 索引 / EXPLAIN / 锁 + Redis 基础 | 3 份笔记 + 10 条 EXPLAIN 案例 + Redis Demo | 🟨 进行中 |
 | **M4 · 线上能力** | JVM 排查 / MQ / Linux / Docker | JVM 排查实验报告 + MQ 任务系统 + Docker 化跑通 | ⬜ |
 | **M5 · 系统设计** | 微服务 / 高并发 / 性能优化 | 项目微服务化 + 架构图 + 技术文档 | ⬜ |
 | **M6 · 面试冲刺** | 项目包装 + 题库 + 简历 | 5 大难题 + 全题库脱稿 + 简历终稿 | ⬜ |
@@ -132,12 +132,13 @@ W01 原来的 7 天任务里，有性价比高低之分。重新排序如下：
 > | 2026-12-07 | **W07 Day 5 · 收尾封板（四天结论写成 60 条断言）**，W07 封板 | `day5/BoardCheck`（七段 **60 条**，任一条不成立即 `exit=1`；**实测 60/60**、`exit=0`、连跑三遍一致：S1 属性查找 17（17 种摆法，I 段 `null`、J1~J3 全 `null`、K/L 换构造器后 `REQUIRED`）/ S2 运行时 12（P1/P2/P3 `begin=1`、**P4 `begin=0` 且 `isAopProxy=false`**、P5 一行两行同事务、P6 `conn.readOnly=false`、P7 `begin=1`）/ S3 失效形态 6（S0 对照 `1/0/1` 行 2；S1 自调用 `begin=0` 行 3；**S4 受检异常 `begin=1 commit=1` 行 3**；S5 `commit=0 rollback=1` 行 2；S3 final `begin=0`；S3a `No DataSource specified`）/ S4 传播 4（P1 `begin=1` 库 `[1,2]`；**P2 `begin=2 suspend=1` 库 `[1,2,22]`**；P3 `UnexpectedRollbackException`）/ S5 嵌套 8（`begin=1 commit=1`、`setSavepoint=1 release=1 rollback(sp)=1`、S2 库 `[1,2]`、S3 `begin=2`、S6c 46 当场落地、关开关收 `NestedTransactionNotSupportedException`）/ S6 隔离 11（RU 脏读 999 / RC 读不到；RC `1000→555` / RR `1000→1000`；RC 幻读 `2→3` / RR `2→2`；RC 覆盖 1100、RR·SER `40001`；**写偏斜四级全 `-100`**；`isolation` 落到连接 `4`、内层 SER 静默无效）/ S7 readOnly 2（写照样成功 + `setReadOnly=2` 序列，**单独标「换 MySQL 待复验」**））；`day5-result.txt`（146 行）；笔记 W07（Day 5 整节 6 小节 + 一句话总结 + 参考要点 Q11 + 踩坑 +2 → 23 条 + 面试 +2 → 28 条 + 打卡 12-07 + 状态 🟩）；`Spring.md` 27 → **29 题**（Q28 五分钟定位事务断在哪一段 / Q29 结论怎么证出来的） |
 > | 2026-12-07 | **W08 Day 1 · `@Async` 从哪儿开始**（`w08-spring-async/` 从 `.gitkeep` 建工程；`lib/` 沿 W07 的 11 个 jar，**本周无新增依赖**） | `day1/AsyncShapes`（四种形态 + 三读数汇总表：A 没开 `@EnableAsync` → `proxy=false`、`callMs=322`、线程 `main`；B 外部调用 → `proxy=true`、`callMs=0`、`isDone=false`、方法体在 `SimpleAsyncTaskExecutor-2`；C 自调用 → `callMs=314`、线程 `main`，方法体里 `isAopProxy(this)=false`；**D `final` 方法 → `callMs=1`、`isDone=true`、线程仍是 `main`**，`this.cost` 读到 **0**（CGLIB 空壳）；`warmup()` 把 105ms 冷启动挤出计时）+ `day1/DefaultExecutor`（四组容器 × 8 任务 × 120ms：A 无 `TaskExecutor` → `SimpleAsyncTaskExecutor-1..8`、8 个不同线程、结束后存活 0、268ms；B 唯一 `TaskExecutor`（2 线程 `biz-`）→ `biz-1`/`biz-2`、存活 2、577ms；**C 两个都不叫 `taskExecutor`、也没 `@Primary` → 静默回落 `SimpleAsyncTaskExecutor-1..8`、存活 0、153ms**，只留一句 INFO；D 两个 + `@Primary` → `pri-1`/`pri-2`）+ `app/Job`（故意不实现接口，只能 CGLIB）+ `support/Beat`；`day1-result.txt`（91 行，2 入口全 exit=0）+ `day1-spring-source.txt`（8 段源码：`AsyncAnnotationAdvisor:158-176`、`AsyncExecutionInterceptor:100-130·154-159`、`AsyncExecutionAspectSupport:162-182·227-263·273-295`、`SimpleAsyncTaskExecutor:236-247`、`CustomizableThreadCreator:160-175`）；笔记 W08 Day 1 整节（6 小节）+ 踩坑 5 条 + 面试 10 条 + 参考要点 Q1~Q3；`Spring.md` 29 → **31 题**（Q30 `@Async` 失效三种形态与三个判据 / Q31 默认执行器与「配了池还没用上」） |
 > | 2026-12-09 | **W08 Day 2 · 线程换了，原来那些东西还在不在**（无新增依赖；开 H2 `asyncdb`，事务电表改成「记线程名」） | `day2/AsyncTx`（**三种接法一张表**：A 事务中间发 → 外层 `conn#1` 写 101 未提交，子线程 `async-1` `active=false`、绑定 `null`、自开 `conn#2` 写 201，写之前读到的 id=`[1,2]`（看不见 101）；外层抛异常后账本 `[1,2,201]`，电表 `begin=1 commit=0 rollback=1` 全在 `main`。B `afterCommit` 里发 → 回调里 `active=true` 但已能读到 102，异步 `async-2` 写 202 → 账本 `[1,2,102,202]`、`begin=1 commit=1`。**C 异步自带 `@Transactional`** → 调用方 `active=false`，方法体 `active=true`、事务名 `…AsyncWorker.ownTx`、绑定 `conn#5`，`begin#1`/`commit#1` 线程名都是 `async-1`，账本 `[1,2,301]`）+ `day2/AsyncErrors`（**E1 `void`** 写 401 后抛 → `SimpleAsyncUncaughtExceptionHandler` 一条 ERROR，catch 在 `AsyncExecutionInterceptor:123-125`，401 留在库里；**E2 `Future`** `get()` 抛 `ExecutionException`，cause 才是原始异常；**E3 自带事务** `begin=1 rollback=1` 都在 `async-1`，402 不在库）+ `app/{OrderService,AsyncWorker}` + `support/{AppCfg,Db,TxMeter,ConnTag,Reading}`；`day2-result.txt`（108 行，2 入口全 exit=0，连跑两遍一致）；源码对撞：`AsyncAnnotationBeanPostProcessor:91-93` 的 `setBeforeExistingAdvisors(true)` + `AbstractAdvisingBeanPostProcessor:76-77` 的 `addAdvisor(0,…)` → **异步在外层、事务在内层**；笔记 W08 Day 2 整节（7 小节）+ 踩坑 +3 → 8 条 + 面试 +5 → 15 条 + 参考要点 Q4/Q5；`Spring.md` 31 → **33 题**（Q32 事务里发异步为什么「回滚了还多一条」/ Q33 两个注解写一个方法谁在外层）；顺带修掉跨工程遗留：`ErasureProof.java` 实际躺在 `w01-collections` 目录下，`w02` 编译报「找不到文件」，`git mv` 回位后 16 个入口全绿 |
+> | 2026-12-10 | **W08 Day 3 · 上下文过不过得去 + 收尾封板（20 条断言）**，W08 封板 | `lib/` 11 → **12 个 jar**（新增 `spring-web-5.3.39`，1,660,324 B，`RequestContextHolder` 在里面；仍不引 servlet-api）；新建 `day3/` 8 文件（`ContextProbe` / `AsyncBoard` / `app/CtxJob` / `support/{CtxCfg,FreshCfg,DecoCfg,ReqAttrs,Read}`），工程 21 java / 37 class。`ContextProbe` 三种变量三张读数：**A** 普通 `ThreadLocal`——main 上 `订单#42`、异步 `null`，子线程自己 set 又读得到（所以 `null` 是「没设过」不是「被清空」）；**B** 纯 Java 三段——`B1` 先 set 再 `new Thread` 读到 `main-v1`、`B2` 池线程先建好再 set 读到 `null`、**`B3` 池复用读到上一条任务的 `task-1`（脏值，比 `null` 危险，因为不报错）**；**C** `RequestContextHolder`——默认 `null`、改 `inheritable` 但池线程已建好仍 `null`（`C2`）、只有「线程还没建」能抄到（`C3`，前缀换 `fresh-` 才看得出是另一条线程）、**`TaskDecorator` 两次都是 `req-45` 不串味**（`C4`）。装饰器为什么能成：`ThreadPoolTaskExecutor.initializeExecutor:252-272` 覆写 `execute()` 先 `decorate` 再 `super.execute`，`decorate()` 在提交方线程跑；`submit()` 最后也走 `execute()`（`:376`）。`AsyncBoard` 五段 **20 条断言实测 20/20**、`exit=0`、连跑三遍一致（S1 形态 4 / S2 执行器 4 / S3 事务 6 / S4 异常 3 / S5 上下文 3）；`S1-4` 特意把 `cost` 设成 300ms 当对照（不设这一格永远绿）；`day3-result.txt`（221 行）+ `day3-spring-source.txt`（9 段，含 `RequestContextHolder:50-51·53-54·82-93·104-110`、`Thread:456-458`、`ThreadLocal:275`）；笔记 Day 3 整节（5 小节）+ 一句话总结 + 参考要点 Q6 + 踩坑 +3 → 11 条 + 面试 +3 → 18 条 + 打卡 12-10；`Spring.md` 33 → **35 题**（Q34 上下文为什么不跨线程 / Q35 「异步没生效」四步排查）；`PROGRESS.md` **8/48** |
 >
 > **W02 已封板（2026-11-03）**，六天全部完成。**W03 已封板（2026-11-11）**，四天全部完成。
 > **W04 已封板（2026-11-19）**，两天全部完成 —— 五个知识点全勾。
 > **M1 已封板（2026-11-20）**：M1 要的「4 份笔记 + 4 个可运行工程 + 8 道面试题」全部超额
 > —— W01~W04 四份笔记、四个一条命令能跑起来的工程、题库 24（Java基础）+ 12（Java并发）＝ **36 道**。
-> 当前在 **M2 · Spring 内核**：**W05 已封板（2026-11-25）**，五个时间盒全部完成
+> **M2 · Spring 内核四周全封板**：**W05 已封板（2026-11-25）**，五个时间盒全部完成
 > （IOC/DI → 生命周期 → 作用域 → 注入取舍 → 封板自检），四个知识点全勾，
 > 工程从 `.gitkeep` 建起、`lib/` 手工放 7 个 jar（Day 2 多了 `javax.annotation-api`），
 > 外加 `pom.xml` 一份（**未用 mvn 验证**）。
@@ -148,6 +149,11 @@ W01 原来的 7 天任务里，有性价比高低之分。重新排序如下：
 > **W07 · 事务已封板（2026-12-07）**：五个时间盒全部完成，七格知识点全勾，
 > 封板自检 **60 条断言 60/60**（`day5/BoardCheck`）—— 从「属性怎么读出来」到「异常认不认、滚到哪一层」，
 > 每一段都有计数器的读数撑着。`readOnly` 那条单独标了「只对 H2 成立，换 MySQL 待复验」。
+> **W08 · Spring 异步已封板（2026-12-10）**：三个时间盒全部完成，七格里勾了六格
+> （最后一格「接入自己的项目」本机没有真工程，只给了三问清单，不硬勾）。
+> 封板自检 **20 条断言 20/20**（`day3/AsyncBoard`）—— 形态 4 / 默认执行器 4 / 事务边界 6 / 异常去向 3 / 上下文 3。
+> `lib/` 11 → **12 个 jar**（新增 `spring-web`，`RequestContextHolder` 在里面）。
+> **M2 四周（W05–W08）全部封板**：四份笔记 + 四个能一条命令跑起来的工程 + 题库 **35 题**（要求 6 道）。
 >
 > W04 Day 2 最值钱的三条结论（全部有实测数字）：
 >
@@ -193,6 +199,12 @@ W01 原来的 7 天任务里，有性价比高低之分。重新排序如下：
 
 > **M2 的验收方式很特别**：不看笔记写得多漂亮，看你能不能**当场写一个 Demo 让事务失效**，
 > 再讲清楚怎么修。这是面试里最能体现深度的一类回答。
+>
+> ✅ **2026-12-10 封板**：四周四个工程都在 `02-code/stage1-basics/w05…w08`；
+> 上面那三个 `lab/` 目录全程都是空的（当初规划的草稿，实际实验直接按周建工程了），
+> 留作后续 M3 的 `04-slow-sql-explain` 一起处理 —— **要么删、要么真用起来，别一直挂着**。
+> 验收结果：W05 23 条 / W06 43 条 / W07 60 条 / W08 20 条断言，
+> 各自在换 Spring 小版本时能自动报警；题库 35 题，每题都写了「实测读数 + 项目讲稿」。
 
 ---
 
@@ -217,7 +229,12 @@ M3 之后的内容原封不动沿用 `java-48week-plan.md` 里的知识点清单
 
 ## 八、下一步
 
-**M0 已封板（2026-10-27）、M1 已封板（2026-11-20），当前焦点是 M2 · Spring 内核。**
+**M0 已封板（2026-10-27）、M1 已封板（2026-11-20）、M2 已封板（2026-12-10），当前焦点是 M3 · 数据层。**
+
+> M2 的验收口径是「**当场写一个 Demo 让事务/异步失效，再讲清怎么修**」。四周下来四份笔记、
+> 四个工程、题库 35 题（要求 6 道）全部到位；三次封板自检分别是 43 / 60 / 20 条断言，
+> 换 Spring 小版本时它们会先响。M2 里最值钱的不是「会写注解」，而是**知道它在哪一层断**：
+> 代理套没套上（W06）→ 属性读没读出来（W07）→ 线程换没换（W08），三段各有各的读数。
 
 **W02 Day 1 已完成（2026-10-28）**：`w02-generics-stream/` 工程建好，`ErasureProof` / `PecsDemo`
 两个 Demo + `compile-errors/GenericLimits.java` 四类报错原文跑通，笔记 Day 1 整节写完。
@@ -595,9 +612,13 @@ Windows 的 15.6ms 计时精度（300ms 睡成 310~330）。汇总表里 D 行 `
 `w02` 的 `sources.txt` 引的是自己目录 → 编译直接报「找不到文件」。`git mv` 回位后 w02 十六个入口全绿。
 教训：**「空目录扫描」只能看有没有开工，看不出「源文件放错工程」**，回归要顺带编译相邻工程。
 
-下一个时间盒（60 分钟）：**W08 Day 3 · 收尾封板** ——
-① 补 `ThreadLocal` / `RequestContextHolder` 的量化：子线程读到什么、`TaskDecorator` 能不能救；
-② 把 Day 1/Day 2 的七条结论写成断言（形态 4 / 默认执行器 4 / 事务边界 6 / 异常去向 3 / 上下文 3），
-FAIL 即 `exit=1`；③ 题库 +2、W08 标 🟩、`PROGRESS` 改 8/48、开 W09 MySQL 索引。
-> ⚠️ 断言里不许写会抖的值：`SimpleAsyncTaskExecutor-2` 的序号、`conn#N`、毫秒数、CGLIB 哈希。
+下一个时间盒（60 分钟）：**W09 Day 1 · MySQL 索引（从 `.gitkeep` 建工程）** ——
+① 先量「索引到底省了什么」：同一张表、同一批数据，`WHERE` 走索引与不走索引的**逻辑读次数**
+（`SHOW SESSION STATUS LIKE 'Handler_read%'` 比毫秒稳，毫秒在 H2 / MySQL 上都会被缓存骗）；
+② 三种失效现场各配一个对照：函数包裹列、隐式类型转换、`LIKE '%x'`；
+③ 最左前缀：`(a,b,c)` 上 `WHERE b=?` 走不走、`WHERE a=? AND c=?` 走多少；
+④ 笔记 W09 开第一格 + `today.md` 换页。
+> ⚠️ 本周起换环境：W08 用的是 H2 内存库，索引行为**不能**直接搬到 MySQL 上。
+> 要么本地起一个 MySQL（没有就先用 H2 的 `EXPLAIN` 看个大概，并**在笔记里标明「H2 上实测」**），
+> 要么先只做「逻辑读次数」这一层可移植的测量，别把执行计划当结论。
 时间盒见 `00-plan/today.md`。

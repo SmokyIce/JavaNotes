@@ -502,3 +502,20 @@
   标 🟩 + `PROGRESS` 8/48 + 开 W09 MySQL 索引）。⚠️ 断言里不许写会抖的值（线程序号、`conn#N`、毫秒、CGLIB 哈希）。
 - 本次计数自查：文档里先写「面试 +6 → 16 条」「8 个 java」，用命令数是 15 条 / 9 个文件，已改回 ——
   **条数/文件数一律用命令数，别按增量推算**（老毛病第三次）。
+
+## 2026-12-10（第二十九次执行 · W08 Day 3 上下文量化 + 封板，W08 / M2 收尾）
+- 开工回归：清空重编 w08（21 文件 / 37 class，major 61）+ 4 入口 exit=0（47/38/56/45）；w07 `BoardCheck` 60/60。
+  `01-notes` 未勾项只剩 W08 最后一格（故意）+ W09 起未解锁；`02-code` 只剩 w09 起 `.gitkeep` → **无中断代码**。
+  顺手记下 `02-code/lab/` 三个规划目录（01/02/03）全程是空的，已写进 MILESTONES 当待处理。
+- 推进 W08 Day 3：`lib/` 11 → 12（curl `spring-web-5.3.39` 1,660,324 B，http=200）；新建 `day3/` 8 文件
+  （`ContextProbe` / `AsyncBoard` / `app/CtxJob` / `support/{CtxCfg,FreshCfg,DecoCfg,ReqAttrs,Read}`）。
+  产出 `day3-result.txt`（221 行）+ `day3-spring-source.txt`（9 段，行号取自 sources jar 与 JDK src.zip）。
+- 三条结论：① 普通 ThreadLocal 异步里 `null`，子线程自己 set 又读得到 → 「没设过」不是「被清空」；
+  ② `InheritableThreadLocal` 只在建线程时抄一次，池复用读到上一条任务的脏值（比 null 危险）；
+  ③ `TaskDecorator` 靠 `ThreadPoolTaskExecutor.initializeExecutor:252-272` 覆写 `execute()`，抓/放/finally 清三步。
+- 封板 `AsyncBoard` **20/20**（形态 4 / 执行器 4 / 事务 6 / 异常 3 / 上下文 3），连跑三遍一致；`S1-4` 用 `cost=300` 当对照。
+- 同步：W08 笔记（🟩 + Day 3 整节 + 一句话总结 + 参考要点 Q6 + 踩坑 11 + 面试 18 + 打卡）、README（lib 12 / §五 / 坑 / 待办）、
+  `Spring.md` 33 → 35、`today.md`（12-10 + 下一时间盒）、`MILESTONES.md`（进展行 + W08 封板 + M2 ✅ / M3 🟨）、`PROGRESS.md` 8/48、`run.sh` 注释。
+- 下次起点：**W09 Day 1 = MySQL 索引**（`w09-mysql-index/` 从 `.gitkeep` 建工程）。口径换成「逻辑读次数 + EXPLAIN」，
+  **不拿毫秒当证据**；H2 的执行计划不能当 MySQL 结论。⚠️ 先确认本机有没有 MySQL。
+- 本次自查抓回 3 处：B1 的 `itl` 没 remove 导致 B2/B3 读数归因错；`read()` 打了打印线程（全是 main）；首跑 20/20 先怀疑 S1-4 写松。

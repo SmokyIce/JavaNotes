@@ -8,14 +8,14 @@
 
 **三条规则**：① 60 分钟产出「知识点 / 代码 / 笔记」任意两样即算数，只有「没打开 IDE」才算失败；② **取消补课**，断档后从当天该做的那一小步接着走；③ 只细化当前与下一个里程碑。
 
-## 当前状态（2026-12-09）
+## 当前状态（2026-12-10）
 
-M0 封板 10-27 → M1 封板 11-20 → M2 Spring 内核：**W05 封板 11-25 / W06 封板 11-30 / W07 封板 12-07**，W08 异步进行中。
+M0 封板 10-27 → M1 封板 11-20 → **M2 封板 12-10（W05 11-25 / W06 11-30 / W07 12-07 / W08 12-10）**，现在进 M3 数据层。
 
-- 已完成：W08 Day 1（12-07，`@Async` 从哪儿开始）、**W08 Day 2（12-09，异步 + 事务边界）**。
-- **下一步：W08 Day 3 = 收尾封板** —— 补 `ThreadLocal`/`RequestContextHolder` 量化 + 把七条结论写成断言（形态 4 / 执行器 4 / 事务边界 6 / 异常去向 3 / 上下文 3）+ 标 🟩、`PROGRESS` 8/48、开 W09 MySQL 索引。
-- 题库：Java基础 24 / Java并发 12 / Spring **33**（M2 只要 6 道，已超额）。
-- 待办：`pom.xml` 仍未验证（本机无 Maven，从 W05 挂到现在）；`readOnly` 只对 H2 成立，换 MySQL 要重跑 `BoardCheck` 的 S7。
+- 已完成：W08 Day 1（12-07）、Day 2（12-09）、**Day 3（12-10，上下文量化 + 20 条断言封板）**。
+- **下一步：W09 Day 1 = MySQL 索引**（`w09-mysql-index/` 只有 `.gitkeep`，需从零建工程）。判断标准换成「逻辑读次数 + EXPLAIN」，**不拿毫秒当证据**；H2 的执行计划不能当 MySQL 结论。
+- 题库：Java基础 24 / Java并发 12 / Spring **35**（M2 只要 6 道，已超额）。
+- 待办：`pom.xml` 仍未验证（本机无 Maven，从 W05 挂到现在）；`readOnly` 只对 H2 成立，换 MySQL 要重跑 w07 `BoardCheck` 的 S7；`02-code/lab/` 三个规划目录全程是空的，要删或真用。
 
 ## 目录职责
 
@@ -37,6 +37,7 @@ M0 封板 10-27 → M1 封板 11-20 → M2 Spring 内核：**W05 封板 11-25 / 
 
 - W05/W06 `lib/`（8 个）：Spring **5.3.39** core / beans / context / expression / aop + **spring-jcl**（不是 commons-logging）+ `javax.annotation-api-1.3.2` + `aspectjweaver-1.9.7`
 - **W07/W08 `lib/`（11 个）**：上面 8 个 + `spring-tx` + `spring-jdbc` + `h2-2.2.224`。没 H2 只能验「拦截器进没进」，验不了回滚
+- **W08 Day 3 起 12 个**：再加 `spring-web-5.3.39`（`RequestContextHolder` 在里面；用自己实现的 `RequestAttributes` 就够了，不必引 servlet-api）
 - **Spring 5 用 `javax.*`，6 才用 `jakarta.*`** —— 下错包不报错，只是注解静默不执行
 - 手写 CGLIB 包名是 `org.springframework.cglib`（Spring 5 重打包），不是 `net.sf.cglib`
 - H2：W07 用 `mem:txdb`，W08 用 `mem:asyncdb`（分开防污染），都带 `DB_CLOSE_DELAY=-1`；`DriverManagerDataSource` 每次 `getConnection()` 新开连接（这是「看不见未提交数据」的前提）
@@ -53,6 +54,7 @@ M0 封板 10-27 → M1 封板 11-20 → M2 Spring 内核：**W05 封板 11-25 / 
 - **W07 事务（合并）**：**「不滚」是主动提交**（`TransactionAspectSupport:684-689` else 里 commit），受检异常下 `begin=1 commit=1` 数据留库；判据只有 `DefaultTransactionAttribute:186` 一行；`TransactionTemplate` 方向相反。**传播的本质是换不换连接**（REQUIRED 同 conn、内层看得见外层未提交行；REQUIRES_NEW 换 conn）。**NESTED 在管理器层什么都没干**（内层提交=`releaseSavepoint:732`、回滚=`rollback(sp):826`），外层能继续提交是因为保存点分支 return，走不到 `:845` 挂 rollback-only；`nestedTransactionAllowed` 在 `DataSourceTransactionManager:136` 是**开的**。**注解查找四步，第 2 步 find 会顺着重写链和接口爬**（`AnnotationsScanner:238-252` 的 `includeInterfaces=true`）→ 接口/父类方法上的注解都生效、子类重写也不失效；唯一会丢的是「类级写在子类 + 方法继承自无注解父类」（连代理都不造）；非 public 一票否决。隔离结论只对 H2 2.2.224 成立：RU 不降级能脏读、RR 起快照挡住不可重复读/幻读、**写偏斜四级全没挡**、RR/SER 写冲突报 `40001`（文案 Deadlock，实为写冲突）。封板 `BoardCheck` 60/60。
 - **W08 异步 Day 1（12-07）**：**判据只有一个 —— 方法体在哪个线程**；耗时会被三件事骗（CGLIB 空壳上 `sleep(0)` 让 `callMs=1`、冷启动 105ms、Windows 15.6ms 精度 300→310~330）。**「配了池」≠「池生效」**：多个 `TaskExecutor` 又没 `@Primary`、没一个叫 `taskExecutor` → `getBean(TaskExecutor.class)` 抛 `NoUniqueBeanDefinition` → `AsyncExecutionInterceptor:158` 兜底 `new SimpleAsyncTaskExecutor()`，只留一句 INFO（`:256-257`），8 任务开 8 线程且**更快**（153 vs 577ms）。默认执行器就是它（`doExecute:244-247` 一任务一线程），**线程名 = 类短名 + 序号**（`CustomizableThreadCreator:173-174`）；executor 每拦截器一实例（`:106` `SingletonSupplier`），序号跨调用连续。
 - **W08 Day 2（12-09，异步 + 事务边界）**：子线程 `active=false`、`getResource(ds)=null` → ① 看不见外层未提交行（另一条连接）② 自己写的行 autocommit 落地、外层回滚带不走（账本 `[1,2,201]`，101 没了）。**`@Async` + `@Transactional` 同一方法 → 异步在外层、事务在内层，事务是真的**：`AsyncAnnotationBeanPostProcessor:91-93` 的 `setBeforeExistingAdvisors(true)` + `AbstractAdvisingBeanPostProcessor:76-77` 的 `addAdvisor(0,…)`，实测 `begin`/`commit` 线程名都是 `async-1`。`afterCommit` 里 `active` 仍为 `true`（清理排在回调后）但已能读到已提交数据 —— 发消息/发异步的正经位置。**`void` 的异常只有一个去向**：`AsyncExecutionInterceptor:123-125` catch 后交给 `SimpleAsyncUncaughtExceptionHandler` 打一条 ERROR，数据不回滚；`Future` 才会随 `get()` 抛 `ExecutionException`，**不 get 就没人知道**。
+- **W08 Day 3（12-10，上下文 + 封板）**：普通 `ThreadLocal` 在异步里是 `null`，但**在子线程自己 set 又读得到** → `null` 是「没设过」不是「被清空」；`RequestContextHolder` 默认 holder 就是 `NamedThreadLocal`（`:50-51`）。**`InheritableThreadLocal` 只在建线程那一刻抄一次**（JDK `Thread:456-458`）：池先建再 set → `null`；池复用 → 读到上一条任务的 `task-1`，**脏值比 null 危险**（不报错，把 A 的 traceId 写进 B 的日志）。`TaskDecorator` 能成，只因 `ThreadPoolTaskExecutor.initializeExecutor:252-272` 覆写了 `execute()` 先 `decorate` 再 `super.execute`（`decorate` 在提交方线程跑）；`submit()` 也走 `execute()`（`:376`），所以 `Future` 返回值同样被装饰；抓 / 放 / `finally` 清三步缺一不可。封板 `AsyncBoard` **20/20**（形态 4 / 执行器 4 / 事务 6 / 异常 3 / 上下文 3）。
 
 ## 工作方式的硬教训（按主题合并）
 
@@ -76,6 +78,9 @@ M0 封板 10-27 → M1 封板 11-20 → M2 Spring 内核：**W05 封板 11-25 / 
 - **`autocommit=true` 时没有 `commit()` 调用，数据照样落地** —— commit 次数不能当「有没有写入」。
 - **报错文案 ≠ 错误含义**（H2 `40001` 写 Deadlock，实为并发写冲突），以错误码为准。
 - 一个读数不够就再加一个「只能有一种解释」的读数（`afterCommit` 的 `active=true` 就是靠「已能读到 102」拆开的）。
+- **读数要带「是哪条线程读的」**：`println(Thread.currentThread())` 打的是打印线程，不等于读变量的线程（12-10 栽过）→ 让被调方把「值 + 线程名」一起返回。
+- **线程本地变量每段之前必须 `remove()`**：不清就让池线程带着上一段的值进来，读数会归因到错的变量上（12-10 B2/B3 都读到 `main-v1`）。
+- **永远绿的断言只是装饰**：封板第一条要能失败才叫证据（12-10 S1-4 把 `cost` 设 300ms 当对照，否则 `final` 那格怎么跑都绿）。
 
 **并发脚手架**
 - 靠概率的实验不能当结论；**先让人睡着再发生事件**；`join`/`wait`/IO 不许写在 `synchronized` 里。

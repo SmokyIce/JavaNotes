@@ -1,7 +1,7 @@
 # W08 · Spring 异步 ⭐ 重点周
 
 > **第一阶段 · 打基础（W01–W12）** ｜ 预计投入 ≈ 7 小时（每天 60 分钟）
-> 状态：🟨 进行中（Day 1 完成 12-07，Day 2 完成 12-09）　｜　开始日期：2026-12-07　｜　完成日期：____-__-__
+> 状态：🟩 已封板（Day 3 完成 12-10；七格里勾了六格，最后一格留给真实项目）　｜　开始日期：2026-12-07　｜　完成日期：2026-12-10
 
 > 💡 研究场景：Controller → 事务 → @Async → 任务执行 → 失败日志。自己验证：为什么事务不会简单地「跨线程继承」？
 
@@ -15,12 +15,13 @@
 - [x] 异步事务
 - [x] 事务边界
 - [x] 为什么事务不跨线程继承
-- [ ] 接入自己的项目
+- [ ] 接入自己的项目（Day 3 给了清单和判断标准，真工程还没接 —— 这一格不硬勾）
 
 > Day 1（12-07）勾前三格。`@Async` / 线程池 / 代理 三格是同一条链上的三个位置：
 > **后处理器装不装**（代理）→ **拦截器进不进**（代理）→ **活交给谁**（线程池）。
 > Day 2（12-09）勾中间三格：用真库量了「事务到底跟没跟过去」，三种接法各一个读数。
-> 最后一格「接入自己的项目」留到 W08 收尾。
+> Day 3（12-10）补最后一条原理（上下文为什么过不去），并把七条结论压成 20 条断言；
+> 最后一格「接入自己的项目」本机没有真实工程，只写了清单，**不硬勾**。
 >
 > **第一格 `@Async`**：它和 `@Transactional` 走的是同一条机制，只换了两个零件 ——
 > 事务那边是 `TransactionInterceptor` + 属性源，异步这边是 `AsyncExecutionInterceptor` + 一个切点
@@ -71,11 +72,24 @@ Day 2（已完成 12-09）  无新增依赖；开真库（H2 asyncdb），事务
                        + app/OrderService：发起方，三个时机各一个方法
                        + app/AsyncWorker：被测对象，进来先抄四个读数（线程/active/事务名/绑定连接）
                        + support/{AppCfg,Db,TxMeter,ConnTag,Reading}
+Day 3（已完成 12-10）  lib/ 11 → 12 个 jar：新增 spring-web-5.3.39（RequestContextHolder 在它里面）
+                       ContextProbe：上下文过不过得去（三种变量，三张读数）
+                         A 普通 ThreadLocal      → 异步读到 null；子线程自己 set 又读得到
+                         B InheritableThreadLocal → 建线程时抄一次；池复用后读到上一条任务的脏值
+                         C RequestContextHolder   → 默认 null；改 inheritable 也只在建线程那一刻有效；
+                                                    TaskDecorator 才稳（提交时抓、执行时放、跑完清）
+                       AsyncBoard：20 条断言（FAIL 即 exit=1）
+                         S1 四种形态 4 / S2 默认执行器 4 / S3 事务边界 6 / S4 异常去向 3 / S5 上下文 3
+                       + app/CtxJob：三个变量各一个读法，返回「值 + 线程名」
+                       + support/{CtxCfg,FreshCfg,DecoCfg,ReqAttrs,Read}
 ```
 
 **实测快照**：`day1-result.txt`（91 行，两个入口）+ `day2-result.txt`（108 行，两个入口）
++ `day3-result.txt`（221 行，`ContextProbe` + 20/20 断言）
 **源码对照**：`day1-spring-source.txt`（8 段：切点 / 拦截器入口 / 兜底 `new` / executor 缓存 /
 　　　　　　　查找三步 / `doSubmit` 分三种返回类型 / `SimpleAsyncTaskExecutor.doExecute` / 线程命名）
++ `day3-spring-source.txt`（9 段：`RequestContextHolder` 两个 holder / set 与 get 的先后 / `TaskDecorator` /
+`ThreadPoolTaskExecutor` 的装饰点 / 两条提交路径 / JDK 的 `Thread` 构造器 + `createInheritedMap` + `childValue`）
 
 ### Day 1 · 2026-12-07（周一）· 「`@Async` 凭什么生效，又凭什么不生效」
 
@@ -290,6 +304,104 @@ C 异步自带事务    true           async-1      async-1      -              
 
 ---
 
+### Day 3 · 2026-12-10（周四）· 收尾：七条结论压成 20 条断言
+
+> 12-09 → 12-10 是连着两天，不涉及补课。前两天都在「看输出下结论」，
+> 今天反过来：先写期望值，再让程序指出哪条不成立。
+
+| 时间 | 做什么 | 产出 |
+| -: | :--- | :--- |
+| 10 分钟 | 复述 Day 1 / Day 2 的七条结论，逐条问「能不能写成断言」 | 口头过 |
+| 20 分钟 | 补上下文的量化：普通 ThreadLocal / 可继承的 / 请求上下文 / `TaskDecorator` | `day3/ContextProbe` |
+| 25 分钟 | 写 20 条断言：形态 4 / 执行器 4 / 事务 6 / 异常 3 / 上下文 3 | `day3/AsyncBoard` |
+| 5 分钟 | 快照、笔记、题库 +2、`PROGRESS` 改 8/48、开 W09 | 六份文件 |
+
+#### 1. 先说为什么值得补这一块
+
+Day 2 讲的是「事务过不去」，但事务只是**一个** `ThreadLocal`。真正让人踩坑的是这句话被说成特例：
+「`@Async` 里拿不到事务」听起来像是框架的毛病，实际上同一个原因会让**所有**线程本地的东西一起消失 ——
+`SecurityContext`、MDC 里的 traceId、`RequestContextHolder`、自己写的 `ThreadLocal` 缓存，全一样。
+
+所以今天把「上下文」单独拿出来量一遍，把「特例」还原成「定义」。
+
+#### 2. 三种变量，三种命运
+
+```text
+变量                    新线程刚建就写     池复用之后        能不能靠它传上下文
+ThreadLocal             null               null              不能
+InheritableThreadLocal  建线程那一刻的值   上一条任务的脏值  不能，而且更危险
+RequestContextHolder    null               null              不能（要配 TaskDecorator）
+```
+
+三条读数的来历：
+
+- **A 段**：main 上 `PLAIN.set("订单#42")`，同线程读得到，异步线程读到 `null`；
+  接着在异步线程里自己 `set` 一次，又读得到 —— **null 不是「被清空」，是这条线程从来没设过**。
+  这个对照很关键：不然后面所有「为什么会丢」都容易被理解成「值被抹了」。
+- **B 段**（纯 Java，不拉 Spring）：`InheritableThreadLocal` 在**新建线程**时能抄到（`B1` 读到 `main-v1`），
+  但池线程**先建好再 set** 就抄不到（`B2` 读到 `null`）；
+  更麻烦的是 `B3`：池里第一个任务在 `task-1` 时建线程，main 后来改成 `task-2`，
+  第二个任务读到的还是 **`task-1`** —— 脏值。
+  这比 `null` 危险：`null` 会当场报错，脏值会安静地把 A 用户的 traceId 写进 B 用户的日志。
+- **C 段**（`RequestContextHolder`，今天新下了 `spring-web`）：
+  默认那个 holder 是 `NamedThreadLocal`（`RequestContextHolder.java:50-51`），子线程读 `null`；
+  改成 `setRequestAttributes(attrs, true)` 会走 `NamedInheritableThreadLocal`（`:53-54`），
+  但**池线程已经建好了**照样读不到（`C2`）—— 只有「线程还没建」时能抄到（`C3`，换成 `fresh-1` 才看清是另一条线程）；
+  真正稳定的是 `TaskDecorator`（`C4`，读到 `req-45`，第二次跑也不串味）。
+
+一句话：**继承是「建线程那一刻」的一次性动作，而线程池的线程是复用的。**
+所以「用 `InheritableThreadLocal` 自动继承」在池化场景下等于随机数。
+
+#### 3. `TaskDecorator` 为什么能成，代价是什么
+
+能成的原因在源码里只有一处：`ThreadPoolTaskExecutor.initializeExecutor:252-272` 里，
+造 `ThreadPoolExecutor` 时把 `execute()` 覆写了 —— 先 `taskDecorator.decorate(command)`，再 `super.execute(decorated)`。
+`decorate()` 是在**提交任务的那条线程**上跑的，所以它能顺手抓住 main 身上的上下文；
+包装后的 `Runnable` 在**工作线程**里执行，负责「放进去、跑、清干净」。
+
+代价是这三步都得自己写：
+
+1. **抓**：`decorate()` 里读 `RequestContextHolder.getRequestAttributes()`；
+2. **放**：包装体开头 `setRequestAttributes(captured)`；
+3. **清**：`finally` 里 `resetRequestAttributes()` —— 少这一步，池子一复用就把这次请求的 traceId 留给下一个任务，
+   正好复现上面 `B3` 那个脏值。
+
+顺带记一条：`submit()` 最后也走 `execute()`（`ThreadPoolTaskExecutor.java:376`），
+所以 `@Async` 返回 `Future` 的写法同样会被装饰，不用为了「装饰器没生效」再换返回类型。
+
+#### 4. 20 条断言怎么分段
+
+写断言不是为了「再跑一遍输出」，而是把「我记得」换成「不成立就 `exit=1`」。五段：
+
+| 段 | 条数 | 断什么 | 判据 |
+| :--- | --: | :--- | :--- |
+| S1 四种形态 | 4 | 没开 `@EnableAsync` / 外部调用 / 自调用 / `final` | `isAopProxy` + **方法体线程名** |
+| S2 默认执行器 | 4 | 无 executor / 唯一池 / 两池无 `@Primary` / 两池有 `@Primary` | 线程名前缀 + 不同线程数 + 存活数 |
+| S3 事务边界 | 6 | `active` / 绑定连接 / 账本里谁在谁不在 / `begin`·`commit` 的线程名 | 四个读数 + 库里的 id |
+| S4 异常去向 | 3 | `void` / `Future` / `Future` + 自带事务 | 有没有异常回到调用方 + 库里那行在不在 |
+| S5 上下文 | 3 | 普通 `ThreadLocal` / 请求上下文 / `TaskDecorator` | 值 + 对照 |
+
+`S1-4` 有个小设计值得记：这一格把 `cost` 设成 **300ms**。
+如果 `final` 方法真被异步了，调用当场就不该完成；实测 `doneAtCall=true`、方法体在 `main`，
+说明它跑在 CGLIB 空壳上、`this.cost` 是 0，于是「睡 0 毫秒」冒充了异步。
+换了写法（不设大 `cost`）这一格就永远绿，什么都证明不了 —— **对照要贴着结论设计**。
+
+#### 5. 接入自己的项目：三件事，一张清单
+
+真工程还没接（本机没有），但判断标准已经能写死：
+
+1. **先确认池生效**：容器里 `TaskExecutor` 只能有一个候选，或者把它命名成 `taskExecutor` / 标 `@Primary`。
+   否则静默回落 `SimpleAsyncTaskExecutor`（Day 1 的 C 组，8 任务 8 线程），
+   日志里只有一句 INFO，线上表现为「线程数抖动」。
+2. **再确认上下文**：需要 traceId / 登录信息的地方，`TaskDecorator` 搬过去，`finally` 里清掉。
+   不要在业务方法里 `ThreadLocal.get()` 之后判空兜底 —— 那是把「没搬」当成「没有」。
+3. **最后确认事务**：要先提交再发（`afterCommit`），或者让异步方法自己带 `@Transactional`。
+   绝不允许「事务里直接发、指望它跟着回滚」—— 账本会是 `[1, 2, 201]`（Day 2 A 段）。
+
+清单可以直接当 `code review` 的三问：**池生效了吗 / 上下文搬了吗 / 事务谁开**。
+
+---
+
 ## 四、踩坑与 Bug 复盘
 
 | 现象 | 原因 | 排查过程 | 解决 | 底层原理 |
@@ -302,6 +414,9 @@ C 异步自带事务    true           async-1      async-1      -              
 | Day 2：`afterCommit` 里 `isActualTransactionActive()` 打出 `true`，看着像「事务还开着」 | 资源清理 `cleanupAfterCompletion` 排在回调之后 | 同时看「库里已经能读到 102」才发现事务其实已提交 | 结论写「提交之后」，不写「事务结束之后」 | 一个布尔值只回答「ThreadLocal 还在不在」，不回答「事务有没有提交」 |
 | Day 2：`conn@1a2b3c` 这种打印没法写进笔记 | identityHashCode 每次跑都变 | 第一遍生成快照时就发现对不上 | 加了 `ConnTag`，统一发 `conn#1/conn#2` | 快照里只留可复述的读数（同 `$ProxyN`、`$$<hash>` 那条纪律） |
 | Day 2：用 `CountDownLatch` 等 `void` 异步方法，结果日志还没打出来就去查库了 | `countDown` 在 `finally` 里，异常还没交给 handler 就先放了行 | 库里那行已经在，但 ERROR 日志晚了几十毫秒才出现 | 明确它是「发令枪」不是「完成信号」，后面补 400ms 再读日志 | `void` 方法没有完成信号，任何「等它跑完」都是近似 |
+| Day 3：初版 B2 / B3 都读到 `main-v1`，看着像「继承一直生效」 | B1 那段用完没 `remove()`，池线程在 warmup 提交的那一刻就抄走了 `main-v1` | 把「池线程什么时候建」单独打一行才看出来 | 每段之前 `remove()`，B2 用先建池的顺序，B3 换一个全新的池 | 静态 / 线程级变量不归零，后一段就替前一段付账（老毛病第 N 次） |
+| Day 3：`read()` 一开始打的是 `Beat.who()`，每一行都显示 `main` | 打的是「打印结果的那条线程」，不是「读变量的那条线程」 | 输出和结论明显对不上（异步里怎么会是 main） | 让被调方把「值 + 线程名」一起返回（`Read`） | 读数必须和结论来自同一处，中间不能换人转述 |
+| Day 3：封板首跑就 20/20，反而更该怀疑 S1-4 写松了 | `final` 那格如果不把 `cost` 设大，无论同不同步都是绿的 | 把 `cost` 设成 300ms 之后再跑，仍然 `doneAtCall=true` | 保留 `cost=300` 当对照 | 断言要「有可能失败」才算证据，永远绿的断言只是装饰 |
 
 ## 五、面试会怎么问
 
@@ -343,10 +458,25 @@ C 异步自带事务    true           async-1      async-1      -              
 - `void` 的异步方法抛异常会怎样？—— 调用方一行都收不到，只有
   `SimpleAsyncUncaughtExceptionHandler` 打一条 ERROR；数据也不会回滚（除非方法自己带事务）。
   所以返回 `void` 的异步方法应该自己 try-catch。
+- 异步方法里 `ThreadLocal` 还在吗？—— 不在。`ThreadLocal` 按线程存，换线程就是换了一份；
+  更准确的说法是「新线程从来没设过」，所以读到的是初始值 `null`，不是被清空。
+- 那用 `InheritableThreadLocal` 自动继承行不行？—— 不行。它只在**新建线程**那一刻抄一份父线程的值，
+  线程池的线程是复用的，之后再也不会更新。实测：池里第一个任务读到 `task-1`，main 改成 `task-2` 之后
+  第二个任务读到的还是 `task-1` —— 脏值比 `null` 更危险。
+- 那上下文怎么带过去？—— `TaskDecorator`：提交任务时抓（`decorate()` 在提交方线程跑）、
+  工作线程里放、`finally` 里清。少最后一步，池子一复用就串味。
+  另外两条路是「提交之后再发」和「任务自己重新取一份」，没有第四种。
 
 ## 六、一句话总结
 
+> **`@Async` 只换「哪条线程干活」，不搬任何东西 —— 事务、连接、请求上下文、`ThreadLocal`
+> 全都挂在原来那条线程上。所以判断异步有没有生效，看方法体在哪个线程，别看耗时；
+> 判断上下文还在不在，看它有没有被显式搬过去，别指望框架替你继承。**
 >
+> 三天里最硬的几个读数：`callMs=1` 但线程仍是 `main`（`final` 跑在空壳上）；
+> 8 个任务开 8 条 `SimpleAsyncTaskExecutor-` 反而更快（配了池没用上）；
+> 账本 `[1, 2, 201]`（外层回滚带不走异步写的行）；`begin#1 [async-1]`（同方法两注解时事务在子线程）；
+> 池复用读到 `task-1`（继承只发生一次，脏值悄无声息）。
 
 ---
 
@@ -357,6 +487,7 @@ C 异步自带事务    true           async-1      async-1      -              
 | 12-07 | 一 | `@Async` 的四种形态（没开后处理器 / 自调用 / final）+ 默认执行器实测 | 64 min | `w08/day1/` 4 文件 + `day1-result.txt`(91 行) + 源码对照 8 段 | ✅ |
 |  | 二 |  |  |  |  |
 | 12-09 | 三 | 三种接法量「事务跟没跟过去」+ `void` 的异常三个去向 | 62 min | `w08/day2/` 9 文件 + `day2-result.txt`(108 行) | ✅ |
+| 12-10 | 四 | 上下文三种命运（普通 / 可继承 / 请求上下文）+ 20 条断言封板 | 66 min | `w08/day3/` 7 文件 + `day3-result.txt`(221 行) + 源码对照 9 段 | ✅ |
 |  | 四 |  |  |  |  |
 |  | 五 |  |  |  |  |
 |  | 六 |  |  |  |  |
@@ -442,3 +573,36 @@ C 异步自带事务    true           async-1      async-1      -              
 这条结论容易背反：如果顺序反了（事务在外、异步在内），事务会在 `main` 上开，
 子线程里只有一个空壳，`active` 是 `false` —— 那就变成「事务确实没了」。
 判断方法只有一条：**看 begin 那行的线程名**，不要凭印象。
+
+**Q6 · 异步里为什么拿不到 `ThreadLocal` / 请求上下文？「可继承」那个变量为什么也靠不住？**
+
+先还原成本质：`ThreadLocal` 的语义是「每条线程一份」，新线程第一次读拿到的是**初始值 `null`**，
+不是「值被清空了」。所以凡是挂在当前线程上的东西 —— 事务连接、`readonly` 标记、traceId、
+`SecurityContext`、`RequestContextHolder` —— 换线程就一起没了。这不是 Spring 的特例，是线程模型的定义。
+
+`InheritableThreadLocal` 看着像解法，实际只在**新建线程**那一刻抄一次父线程的值
+（JDK `Thread.java:456-458` → `ThreadLocal.createInheritedMap`），而线程池的线程是复用的，
+之后再也不更新。实测三种时机：
+
+| 时机 | 读到什么 | 说明 |
+| :--- | :--- | :--- |
+| 先 set，再 `new Thread` | `main-v1` | 唯一正常工作的场景 |
+| 池线程先建好，之后才 set | `null` | 建线程时父线程还没有值 |
+| 池里两次任务之间改值 | `task-1`（旧的） | 脏值，永远不自己更新 |
+
+`RequestContextHolder` 也一样：默认那个 holder 是 `NamedThreadLocal`（`:50-51`），
+只有显式 `setRequestAttributes(attrs, true)` 才走可继承的那个（`:53-54`）；
+但「池线程已经建好」时改也来不及（实测 `C2` 仍是 `null`），
+只有「线程还没建」才抄得到（`C3`）——线上没有任何东西保证这件事。
+
+稳定的做法只有一个：`TaskDecorator`。原理是 `ThreadPoolTaskExecutor` 在 `initializeExecutor:252-272`
+里覆写了 `execute()`，先 `taskDecorator.decorate(command)` 再 `super.execute(...)`；
+而 `decorate()` 是在**提交任务的线程**上跑的，所以能顺手抓住提交方的上下文。
+包装体在工作线程里执行，三步缺一不可：
+
+1. 抓：`decorate()` 里读 `RequestContextHolder.getRequestAttributes()`；
+2. 放：`setRequestAttributes(captured)`；
+3. 清：`finally { resetRequestAttributes(); }` —— 少这一步，下一次任务会读到这一次的残留。
+
+一句话：**上下文不跨线程，要么在提交时显式搬（`TaskDecorator`），要么在提交后发（`afterCommit`），
+要么让任务自己重新取一份；没有第四条。**
