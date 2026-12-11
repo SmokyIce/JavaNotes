@@ -1,0 +1,241 @@
+---------- 1 全表扫
+SQL: SELECT * FROM t WHERE stat = 1
+SELECT
+    "PUBLIC"."T"."ID",
+    "PUBLIC"."T"."UID",
+    "PUBLIC"."T"."STAT",
+    "PUBLIC"."T"."CODE",
+    "PUBLIC"."T"."A",
+    "PUBLIC"."T"."B",
+    "PUBLIC"."T"."CC"
+FROM "PUBLIC"."T"
+    /* PUBLIC.T.tableScan */
+    /* scanCount: 100001 */
+WHERE "STAT" = 1
+
+---------- 2 索引等值
+SQL: SELECT * FROM t WHERE uid = 42
+SELECT
+    "PUBLIC"."T"."ID",
+    "PUBLIC"."T"."UID",
+    "PUBLIC"."T"."STAT",
+    "PUBLIC"."T"."CODE",
+    "PUBLIC"."T"."A",
+    "PUBLIC"."T"."B",
+    "PUBLIC"."T"."CC"
+FROM "PUBLIC"."T"
+    /* PUBLIC.IX_UID: UID = 42 */
+    /* scanCount: 101 */
+WHERE "UID" = 42
+
+---------- 3 索引范围
+SQL: SELECT * FROM t WHERE uid BETWEEN 40 AND 45
+SELECT
+    "PUBLIC"."T"."ID",
+    "PUBLIC"."T"."UID",
+    "PUBLIC"."T"."STAT",
+    "PUBLIC"."T"."CODE",
+    "PUBLIC"."T"."A",
+    "PUBLIC"."T"."B",
+    "PUBLIC"."T"."CC"
+FROM "PUBLIC"."T"
+    /* PUBLIC.IX_UID: UID >= 40
+        AND UID <= 45
+     */
+    /* scanCount: 601 */
+WHERE "UID" BETWEEN 40 AND 45
+
+---------- 4 排序免排序
+SQL: SELECT * FROM t ORDER BY uid LIMIT 10
+SELECT
+    "PUBLIC"."T"."ID",
+    "PUBLIC"."T"."UID",
+    "PUBLIC"."T"."STAT",
+    "PUBLIC"."T"."CODE",
+    "PUBLIC"."T"."A",
+    "PUBLIC"."T"."B",
+    "PUBLIC"."T"."CC"
+FROM "PUBLIC"."T"
+    /* PUBLIC.IX_UID */
+    /* scanCount: 10 */
+ORDER BY 2
+FETCH FIRST 10 ROWS ONLY
+/* index sorted */
+
+---------- 5 排序要排
+SQL: SELECT * FROM t ORDER BY stat LIMIT 10
+SELECT
+    "PUBLIC"."T"."ID",
+    "PUBLIC"."T"."UID",
+    "PUBLIC"."T"."STAT",
+    "PUBLIC"."T"."CODE",
+    "PUBLIC"."T"."A",
+    "PUBLIC"."T"."B",
+    "PUBLIC"."T"."CC"
+FROM "PUBLIC"."T"
+    /* PUBLIC.T.tableScan */
+    /* scanCount: 100001 */
+ORDER BY 3
+FETCH FIRST 10 ROWS ONLY
+
+---------- 6 低选择性
+SQL: SELECT * FROM t WHERE stat = 1 AND id > 0
+SELECT
+    "PUBLIC"."T"."ID",
+    "PUBLIC"."T"."UID",
+    "PUBLIC"."T"."STAT",
+    "PUBLIC"."T"."CODE",
+    "PUBLIC"."T"."A",
+    "PUBLIC"."T"."B",
+    "PUBLIC"."T"."CC"
+FROM "PUBLIC"."T"
+    /* PUBLIC.PRIMARY_KEY_5: ID > 0 */
+    /* scanCount: 100001 */
+WHERE ("STAT" = 1)
+    AND ("ID" > 0)
+
+---------- 7 函数包列
+SQL: SELECT * FROM t WHERE UPPER(code) = '42'
+SELECT
+    "PUBLIC"."T"."ID",
+    "PUBLIC"."T"."UID",
+    "PUBLIC"."T"."STAT",
+    "PUBLIC"."T"."CODE",
+    "PUBLIC"."T"."A",
+    "PUBLIC"."T"."B",
+    "PUBLIC"."T"."CC"
+FROM "PUBLIC"."T"
+    /* PUBLIC.T.tableScan */
+    /* scanCount: 100001 */
+WHERE UPPER("CODE") = '42'
+
+---------- 8 列参与运算
+SQL: SELECT * FROM t WHERE uid + 1 = 43
+SELECT
+    "PUBLIC"."T"."ID",
+    "PUBLIC"."T"."UID",
+    "PUBLIC"."T"."STAT",
+    "PUBLIC"."T"."CODE",
+    "PUBLIC"."T"."A",
+    "PUBLIC"."T"."B",
+    "PUBLIC"."T"."CC"
+FROM "PUBLIC"."T"
+    /* PUBLIC.T.tableScan */
+    /* scanCount: 100001 */
+WHERE ("UID" + 1) = 43
+
+---------- 9 隐式类型转换
+SQL: SELECT * FROM t WHERE code = 42
+SELECT
+    "PUBLIC"."T"."ID",
+    "PUBLIC"."T"."UID",
+    "PUBLIC"."T"."STAT",
+    "PUBLIC"."T"."CODE",
+    "PUBLIC"."T"."A",
+    "PUBLIC"."T"."B",
+    "PUBLIC"."T"."CC"
+FROM "PUBLIC"."T"
+    /* PUBLIC.T.tableScan */
+    /* scanCount: 100001 */
+WHERE "CODE" = 42
+
+---------- 10 隐式转换对照
+SQL: SELECT * FROM t WHERE code = '42'
+SELECT
+    "PUBLIC"."T"."ID",
+    "PUBLIC"."T"."UID",
+    "PUBLIC"."T"."STAT",
+    "PUBLIC"."T"."CODE",
+    "PUBLIC"."T"."A",
+    "PUBLIC"."T"."B",
+    "PUBLIC"."T"."CC"
+FROM "PUBLIC"."T"
+    /* PUBLIC.IX_CODE: CODE = '42' */
+    /* scanCount: 2 */
+WHERE "CODE" = '42'
+
+---------- 11 LIKE 前缀
+SQL: SELECT * FROM t WHERE code LIKE '42%'
+SELECT
+    "PUBLIC"."T"."ID",
+    "PUBLIC"."T"."UID",
+    "PUBLIC"."T"."STAT",
+    "PUBLIC"."T"."CODE",
+    "PUBLIC"."T"."A",
+    "PUBLIC"."T"."B",
+    "PUBLIC"."T"."CC"
+FROM "PUBLIC"."T"
+    /* PUBLIC.IX_CODE: CODE >= '42'
+        AND CODE < '43'
+     */
+    /* scanCount: 1113 */
+WHERE "CODE" LIKE '42%'
+
+---------- 12 LIKE 通配
+SQL: SELECT * FROM t WHERE code LIKE '%42'
+SELECT
+    "PUBLIC"."T"."ID",
+    "PUBLIC"."T"."UID",
+    "PUBLIC"."T"."STAT",
+    "PUBLIC"."T"."CODE",
+    "PUBLIC"."T"."A",
+    "PUBLIC"."T"."B",
+    "PUBLIC"."T"."CC"
+FROM "PUBLIC"."T"
+    /* PUBLIC.T.tableScan */
+    /* scanCount: 100001 */
+WHERE "CODE" LIKE '%42'
+
+---------- 13 最左全列
+SQL: SELECT * FROM t WHERE a = 1 AND b = 1 AND cc = 1
+SELECT
+    "PUBLIC"."T"."ID",
+    "PUBLIC"."T"."UID",
+    "PUBLIC"."T"."STAT",
+    "PUBLIC"."T"."CODE",
+    "PUBLIC"."T"."A",
+    "PUBLIC"."T"."B",
+    "PUBLIC"."T"."CC"
+FROM "PUBLIC"."T"
+    /* PUBLIC.IX_ABC: CC = 1
+        AND A = 1
+        AND B = 1
+     */
+    /* scanCount: 2 */
+WHERE ("CC" = 1)
+    AND ("A" = 1)
+    AND ("B" = 1)
+
+---------- 14 最左跳列
+SQL: SELECT * FROM t WHERE a = 1 AND cc = 1
+SELECT
+    "PUBLIC"."T"."ID",
+    "PUBLIC"."T"."UID",
+    "PUBLIC"."T"."STAT",
+    "PUBLIC"."T"."CODE",
+    "PUBLIC"."T"."A",
+    "PUBLIC"."T"."B",
+    "PUBLIC"."T"."CC"
+FROM "PUBLIC"."T"
+    /* PUBLIC.IX_ABC: A = 1
+        AND CC = 1
+     */
+    /* scanCount: 1001 */
+WHERE ("A" = 1)
+    AND ("CC" = 1)
+
+---------- 15 最左起点缺失
+SQL: SELECT * FROM t WHERE b = 1
+SELECT
+    "PUBLIC"."T"."ID",
+    "PUBLIC"."T"."UID",
+    "PUBLIC"."T"."STAT",
+    "PUBLIC"."T"."CODE",
+    "PUBLIC"."T"."A",
+    "PUBLIC"."T"."B",
+    "PUBLIC"."T"."CC"
+FROM "PUBLIC"."T"
+    /* PUBLIC.T.tableScan */
+    /* scanCount: 100001 */
+WHERE "B" = 1
+

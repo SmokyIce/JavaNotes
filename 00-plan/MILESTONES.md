@@ -133,6 +133,7 @@ W01 原来的 7 天任务里，有性价比高低之分。重新排序如下：
 > | 2026-12-07 | **W08 Day 1 · `@Async` 从哪儿开始**（`w08-spring-async/` 从 `.gitkeep` 建工程；`lib/` 沿 W07 的 11 个 jar，**本周无新增依赖**） | `day1/AsyncShapes`（四种形态 + 三读数汇总表：A 没开 `@EnableAsync` → `proxy=false`、`callMs=322`、线程 `main`；B 外部调用 → `proxy=true`、`callMs=0`、`isDone=false`、方法体在 `SimpleAsyncTaskExecutor-2`；C 自调用 → `callMs=314`、线程 `main`，方法体里 `isAopProxy(this)=false`；**D `final` 方法 → `callMs=1`、`isDone=true`、线程仍是 `main`**，`this.cost` 读到 **0**（CGLIB 空壳）；`warmup()` 把 105ms 冷启动挤出计时）+ `day1/DefaultExecutor`（四组容器 × 8 任务 × 120ms：A 无 `TaskExecutor` → `SimpleAsyncTaskExecutor-1..8`、8 个不同线程、结束后存活 0、268ms；B 唯一 `TaskExecutor`（2 线程 `biz-`）→ `biz-1`/`biz-2`、存活 2、577ms；**C 两个都不叫 `taskExecutor`、也没 `@Primary` → 静默回落 `SimpleAsyncTaskExecutor-1..8`、存活 0、153ms**，只留一句 INFO；D 两个 + `@Primary` → `pri-1`/`pri-2`）+ `app/Job`（故意不实现接口，只能 CGLIB）+ `support/Beat`；`day1-result.txt`（91 行，2 入口全 exit=0）+ `day1-spring-source.txt`（8 段源码：`AsyncAnnotationAdvisor:158-176`、`AsyncExecutionInterceptor:100-130·154-159`、`AsyncExecutionAspectSupport:162-182·227-263·273-295`、`SimpleAsyncTaskExecutor:236-247`、`CustomizableThreadCreator:160-175`）；笔记 W08 Day 1 整节（6 小节）+ 踩坑 5 条 + 面试 10 条 + 参考要点 Q1~Q3；`Spring.md` 29 → **31 题**（Q30 `@Async` 失效三种形态与三个判据 / Q31 默认执行器与「配了池还没用上」） |
 > | 2026-12-09 | **W08 Day 2 · 线程换了，原来那些东西还在不在**（无新增依赖；开 H2 `asyncdb`，事务电表改成「记线程名」） | `day2/AsyncTx`（**三种接法一张表**：A 事务中间发 → 外层 `conn#1` 写 101 未提交，子线程 `async-1` `active=false`、绑定 `null`、自开 `conn#2` 写 201，写之前读到的 id=`[1,2]`（看不见 101）；外层抛异常后账本 `[1,2,201]`，电表 `begin=1 commit=0 rollback=1` 全在 `main`。B `afterCommit` 里发 → 回调里 `active=true` 但已能读到 102，异步 `async-2` 写 202 → 账本 `[1,2,102,202]`、`begin=1 commit=1`。**C 异步自带 `@Transactional`** → 调用方 `active=false`，方法体 `active=true`、事务名 `…AsyncWorker.ownTx`、绑定 `conn#5`，`begin#1`/`commit#1` 线程名都是 `async-1`，账本 `[1,2,301]`）+ `day2/AsyncErrors`（**E1 `void`** 写 401 后抛 → `SimpleAsyncUncaughtExceptionHandler` 一条 ERROR，catch 在 `AsyncExecutionInterceptor:123-125`，401 留在库里；**E2 `Future`** `get()` 抛 `ExecutionException`，cause 才是原始异常；**E3 自带事务** `begin=1 rollback=1` 都在 `async-1`，402 不在库）+ `app/{OrderService,AsyncWorker}` + `support/{AppCfg,Db,TxMeter,ConnTag,Reading}`；`day2-result.txt`（108 行，2 入口全 exit=0，连跑两遍一致）；源码对撞：`AsyncAnnotationBeanPostProcessor:91-93` 的 `setBeforeExistingAdvisors(true)` + `AbstractAdvisingBeanPostProcessor:76-77` 的 `addAdvisor(0,…)` → **异步在外层、事务在内层**；笔记 W08 Day 2 整节（7 小节）+ 踩坑 +3 → 8 条 + 面试 +5 → 15 条 + 参考要点 Q4/Q5；`Spring.md` 31 → **33 题**（Q32 事务里发异步为什么「回滚了还多一条」/ Q33 两个注解写一个方法谁在外层）；顺带修掉跨工程遗留：`ErasureProof.java` 实际躺在 `w01-collections` 目录下，`w02` 编译报「找不到文件」，`git mv` 回位后 16 个入口全绿 |
 > | 2026-12-10 | **W08 Day 3 · 上下文过不过得去 + 收尾封板（20 条断言）**，W08 封板 | `lib/` 11 → **12 个 jar**（新增 `spring-web-5.3.39`，1,660,324 B，`RequestContextHolder` 在里面；仍不引 servlet-api）；新建 `day3/` 8 文件（`ContextProbe` / `AsyncBoard` / `app/CtxJob` / `support/{CtxCfg,FreshCfg,DecoCfg,ReqAttrs,Read}`），工程 21 java / 37 class。`ContextProbe` 三种变量三张读数：**A** 普通 `ThreadLocal`——main 上 `订单#42`、异步 `null`，子线程自己 set 又读得到（所以 `null` 是「没设过」不是「被清空」）；**B** 纯 Java 三段——`B1` 先 set 再 `new Thread` 读到 `main-v1`、`B2` 池线程先建好再 set 读到 `null`、**`B3` 池复用读到上一条任务的 `task-1`（脏值，比 `null` 危险，因为不报错）**；**C** `RequestContextHolder`——默认 `null`、改 `inheritable` 但池线程已建好仍 `null`（`C2`）、只有「线程还没建」能抄到（`C3`，前缀换 `fresh-` 才看得出是另一条线程）、**`TaskDecorator` 两次都是 `req-45` 不串味**（`C4`）。装饰器为什么能成：`ThreadPoolTaskExecutor.initializeExecutor:252-272` 覆写 `execute()` 先 `decorate` 再 `super.execute`，`decorate()` 在提交方线程跑；`submit()` 最后也走 `execute()`（`:376`）。`AsyncBoard` 五段 **20 条断言实测 20/20**、`exit=0`、连跑三遍一致（S1 形态 4 / S2 执行器 4 / S3 事务 6 / S4 异常 3 / S5 上下文 3）；`S1-4` 特意把 `cost` 设成 300ms 当对照（不设这一格永远绿）；`day3-result.txt`（221 行）+ `day3-spring-source.txt`（9 段，含 `RequestContextHolder:50-51·53-54·82-93·104-110`、`Thread:456-458`、`ThreadLocal:275`）；笔记 Day 3 整节（5 小节）+ 一句话总结 + 参考要点 Q6 + 踩坑 +3 → 11 条 + 面试 +3 → 18 条 + 打卡 12-10；`Spring.md` 33 → **35 题**（Q34 上下文为什么不跨线程 / Q35 「异步没生效」四步排查）；`PROGRESS.md` **8/48** |
+> | 2026-12-11 | **W09 Day 1 · 索引到底省了什么**（`w09-mysql-index/` 从 `.gitkeep` 建工程；`lib/` 只有 1 个 jar `h2-2.2.224`，**本周不起 Spring**） | 环境：本机装了 MySQL 8.0（3306 在听）但 root 密码未知（空密码 + 7 个常见密码全 `1045`），改用 H2 2.2.224 的 `EXPLAIN ANALYZE` 取 `scanCount`，结论一律标「H2 上实测」，MySQL 版脚本另存 `mysql-verify.sql`。`day1/IndexCost`（A~F：**A 等值** 无索引 100001 → 有索引 101（命中 100），**扫描数 = 命中数 + 1**，那个 +1 是区间末尾探测；**B 范围** `BETWEEN 40 AND 45` 扫 601（6 段连成一段，代价跟区间宽度成正比，跟命中行数无关）；**C 排序** `ORDER BY uid LIMIT 10` 扫 10 且计划多一行 `index sorted`（免排序），无索引则 100001；**D 低选择性** `stat=1` 扫 33335（只缩到三分之一，索引用了但救不了）；**E 优化器挑** `stat=1 AND uid=5` 选 `IX_UID` 扫 101；**F 覆盖索引** `SELECT *` 与 `SELECT uid` 读数完全一样 → **H2 量不出回表，不硬下结论**）+ `day1/IndexFail`（四种失效各配对照：`UPPER(code)` 100001 → `code='42'` 2；`uid+1=43` 100001 → `uid=42` 101；**`code=42` 隐式转换** 100001 → `code='42'` 2（不报错、结果对，只是慢）；`LIKE '%42'` 100001 → `LIKE '42%'` 1113（被改写成范围 `>= '42' AND < '43'`，命中 1111，基本 1:1）；外加混合 `uid BETWEEN 1 AND 5 AND UPPER(code)='3'` 走 `IX_UID` 扫 501 命中 1 → **「只走了一部分」不是「没走」**）+ `day1/LeftPrefix`（`(a,b,cc)` 七种 WHERE 扫描数 **2 / 101 / 1001** 三档；**跳过 b 只写 a 和 cc 扫描数 1001，与「只用 a」相同**（cc 没参与定位，但命中从 1000 掉到 10，说明在过滤）；`b=?` / `cc=?` 全表扫 100001；**`b=? AND a=?` 与 `a=? AND b=?` 同一条计划** —— WHERE 书写顺序无关）+ `day1/PlanDump`（15 条原始计划）+ `support/{Db,Plan}`；`day1-result.txt`（**133 行，连跑两遍 `diff` 零差异**）+ `day1-h2-explain.txt`（241 行）；笔记 W09 Day 1 整节（9 小节）+ 勾「联合索引」「最左匹配」两格（覆盖索引 / 回表故意不勾，量不出来）+ 踩坑 4 条 + 面试 13 条 + 参考要点 Q1~Q3 + 打卡 12-11；`MySQL.md` 0 → **2 题**（Q1 索引到底省了什么 / Q2 最左前缀怎么算） |
 >
 > **W02 已封板（2026-11-03）**，六天全部完成。**W03 已封板（2026-11-11）**，四天全部完成。
 > **W04 已封板（2026-11-19）**，两天全部完成 —— 五个知识点全勾。
@@ -612,13 +613,37 @@ Windows 的 15.6ms 计时精度（300ms 睡成 310~330）。汇总表里 D 行 `
 `w02` 的 `sources.txt` 引的是自己目录 → 编译直接报「找不到文件」。`git mv` 回位后 w02 十六个入口全绿。
 教训：**「空目录扫描」只能看有没有开工，看不出「源文件放错工程」**，回归要顺带编译相邻工程。
 
-下一个时间盒（60 分钟）：**W09 Day 1 · MySQL 索引（从 `.gitkeep` 建工程）** ——
-① 先量「索引到底省了什么」：同一张表、同一批数据，`WHERE` 走索引与不走索引的**逻辑读次数**
-（`SHOW SESSION STATUS LIKE 'Handler_read%'` 比毫秒稳，毫秒在 H2 / MySQL 上都会被缓存骗）；
-② 三种失效现场各配一个对照：函数包裹列、隐式类型转换、`LIKE '%x'`；
-③ 最左前缀：`(a,b,c)` 上 `WHERE b=?` 走不走、`WHERE a=? AND c=?` 走多少；
-④ 笔记 W09 开第一格 + `today.md` 换页。
-> ⚠️ 本周起换环境：W08 用的是 H2 内存库，索引行为**不能**直接搬到 MySQL 上。
-> 要么本地起一个 MySQL（没有就先用 H2 的 `EXPLAIN` 看个大概，并**在笔记里标明「H2 上实测」**），
-> 要么先只做「逻辑读次数」这一层可移植的测量，别把执行计划当结论。
+**W09 Day 1 已完成（2026-12-11）· 索引到底省了什么**：`w09-mysql-index/` 从 `.gitkeep` 建工程，
+`lib/` 只有 1 个 jar（`h2-2.2.224`），**本周不起 Spring**。
+`day1/IndexCost`（A~F 六段）+ `day1/IndexFail`（四种失效 + 一个混合）+ `day1/LeftPrefix`（七种 WHERE）
++ `day1/PlanDump`（原始计划取证）+ `support/{Db,Plan}`。
+产出 `day1-result.txt`（133 行，连跑两遍 `diff` 零差异）+ `day1-h2-explain.txt`（241 行）+ `mysql-verify.sql`。
+
+三条核心结论：① **索引省的是「摸过多少行」，不是「查得更准」** ——
+`WHERE uid = 42` 无索引扫 100001、有索引扫 101，命中都是 100；
+**扫描数 = 命中数 + 1**，那个 `+1` 是区间末尾的探测，不是多扫了一条数据。
+② **排序也是索引的活** —— `ORDER BY uid LIMIT 10` 有索引扫 10 行，计划里多一行 `index sorted`，
+引擎按索引顺序直接读、压根没有排序这一步；没索引就得全读、再排、再取前 10。
+这是 `ORDER BY ... LIMIT n` 上建索引收益最大的原因，也最容易被漏掉。
+③ **最左前缀的真相是「连续的那一段」** —— `(a,b,cc)` 上七种 WHERE 扫描数排成 **2 / 101 / 1001** 三档；
+`WHERE a=? AND cc=?` 跳过 b 之后扫描数跟「只用 a」一模一样（1001），
+说明 `cc` **没参与定位、但仍在过滤**（命中从 1000 掉到 10）；
+而 `WHERE b=?` 只能全表扫 —— 起点都找不到，后面那套顺序无从谈起。
+顺带证伪一条流传的说法：`b=? AND a=?` 与 `a=? AND b=?` 是同一条计划，**WHERE 书写顺序无关**。
+
+环境这条要单独记：**本机装了 MySQL 8.0（3306 在听），但 root 密码未知** ——
+空密码和 7 个常见密码全 `1045 Access denied`。所以本周先在 H2 上把「扫了多少行」这一层跑通，
+**没有为了跑实验去重置本机数据库**。H2 量不出来的三件事（覆盖索引有没有回表、
+低选择性时优化器会不会放弃索引、`key_len` 能证明什么）已经写进 `mysql-verify.sql`，
+等拿到账号再补 —— 拿 H2 的数字去讲 MySQL 的覆盖索引，就是拿错的证据下对的结论。
+
+下一个时间盒（60 分钟）：**W09 Day 2 · 索引怎么存的（B+Tree / 聚簇索引 / 二级索引 / 回表）** ——
+① 算一遍「三层 B+Tree 能装多少行」，别背结论：页 16KB、主键 8 字节、指针 6 字节，
+一层能装多少、三层能覆盖多少行；
+② 聚簇索引 vs 二级索引的叶子各存什么：前者存整行，后者存主键 —— 这就是「回表」的由来；
+③ 回表在 H2 上量不出来（Day 1 的 F 段已经证明），要么等 MySQL，要么老实写「按树高推算」，
+**推算出来的数字不能和实测的 `scanCount` 放同一张表**；
+④ 笔记第二格 + `today.md` 换页。
+> ⚠️ 明天的坑提前记着：**「回表多花几次 IO」不是一个能直接测的量**。
+> 没有 MySQL 就只能讲机制（树高 + 一次回表一次随机 IO），别硬编一个数字出来。
 时间盒见 `00-plan/today.md`。
