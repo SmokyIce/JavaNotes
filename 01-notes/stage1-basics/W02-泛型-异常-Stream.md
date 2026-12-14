@@ -474,11 +474,11 @@ JDK 14 给 NPE 加的 helpful message 反而把「谁是 null」说清楚了 —
 
 三个代价，一个比一个实际：
 
-| 位置 | 实测现象 | 为什么 |
-| :--- | :--- | :--- |
-| 字段 | `NotSerializableException: java.util.Optional` | `Optional` **没实现 `Serializable`**。任何走 Java 序列化的地方（Session、RPC、本地缓存、`ObjectOutputStream`）直接炸 |
-| 方法参数 | `sendMail(null)` 照样 NPE，栈顶就在 `sendMail` | 签名给人的安全感是假的；而且每个调用点都要 `Optional.ofNullable(x)` 包一遍（实测 3 个调用点 = 3 次包装） |
-| 集合元素 | `List<Optional<String>>` 3 个元素、2 个有效，遍历还要再判一次 | 空元素应该在**源头**过滤掉，而不是塞进集合让所有人处理 |
+| 位置   | 实测现象                                           | 为什么                                                                                         |
+| :--- | :--------------------------------------------- | :------------------------------------------------------------------------------------------ |
+| 字段   | `NotSerializableException: java.util.Optional` | `Optional` **没实现 `Serializable`**。任何走 Java 序列化的地方（Session、RPC、本地缓存、`ObjectOutputStream`）直接炸 |
+| 方法参数 | `sendMail(null)` 照样 NPE，栈顶就在 `sendMail`        | 签名给人的安全感是假的；而且每个调用点都要 `Optional.ofNullable(x)` 包一遍（实测 3 个调用点 = 3 次包装）                       |
+| 集合元素 | `List<Optional<String>>` 3 个元素、2 个有效，遍历还要再判一次  | 空元素应该在**源头**过滤掉，而不是塞进集合让所有人处理                                                               |
 
 `Settings` 那个例子只加了一行 `Optional<String> port`，整个对象就从「能序列化」变成「不能」。
 改成 `String port` + `Optional<String> portOpt()` 之后，序列化 133 字节正常 —
@@ -561,13 +561,13 @@ int pay = findCoupon(code)
 
 同一份「订单」数据，五种接口各配一个业务例子：
 
-| 形状 | 接口 | 业务里长什么样 | 关键点 |
-| :--- | :--- | :--- | :--- |
-| 进 1 出 1 | `Function<T,R>` | `o -> o.amount() * 80 / 100` | 变换 |
-| 进 2 出 1 | `BiFunction<T,U,R>` | `(o, off) -> o.amount() - off` | 二元变换；三元就没有标准接口了，得自己写 |
-| 进 1 出 0 | `Consumer<T>` | `o -> log.info(...)` | 只有副作用，所以链尾不能再用它取结果 |
-| 进 0 出 1 | `Supplier<T>` | `() -> new Order("MOCK-1", ...)` | **唯一的价值是延迟**：调用时才创建 |
-| 进 1 出 boolean | `Predicate<T>` | `Order::vip` | 出的不是值，是判断 —— 所以能布尔组合 |
+| 形状            | 接口                  | 业务里长什么样                          | 关键点                  |
+| :------------ | :------------------ | :------------------------------- | :------------------- |
+| 进 1 出 1       | `Function<T,R>`     | `o -> o.amount() * 80 / 100`     | 变换                   |
+| 进 2 出 1       | `BiFunction<T,U,R>` | `(o, off) -> o.amount() - off`   | 二元变换；三元就没有标准接口了，得自己写 |
+| 进 1 出 0       | `Consumer<T>`       | `o -> log.info(...)`             | 只有副作用，所以链尾不能再用它取结果   |
+| 进 0 出 1       | `Supplier<T>`       | `() -> new Order("MOCK-1", ...)` | **唯一的价值是延迟**：调用时才创建  |
+| 进 1 出 boolean | `Predicate<T>`      | `Order::vip`                     | 出的不是值，是判断 —— 所以能布尔组合 |
 
 `UnaryOperator` / `BinaryOperator` 只是把类型参数捏成同一个（`Function<T,T>` / `BiFunction<T,T,T>`），
 `IntUnaryOperator` 这类是把类型写死成基本类型以省掉装箱。**形状没变，只是特化。**
