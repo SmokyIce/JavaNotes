@@ -21,6 +21,9 @@
 > 为什么不在 H2 上把话说满：H2 的 `scanCount` 只看「扫了多少行」，
 > 它**不区分有没有回表**（Day 1 的 F 段专门把这件事量出来、写清楚）。
 > 拿 H2 的数字去讲 MySQL 的覆盖索引，就是拿错的证据下对的结论 —— 上周刚栽过一次同类的坑。
+>
+> Day 2 起多了一把尺子（只有 H2 有）：MVStore 的 `MVMap.getRootPage()` 是公开方法，
+> 可以真的从根页往下数树层、叶子和每页条数。**树结构实测，回表收益仍只能推算。**
 
 ## 二、怎么跑
 
@@ -33,6 +36,7 @@ export PATH="/c/Program Files/Java/jdk-17/bin:$PATH"   # 固定 17，别让默�
 ./run.sh IndexFail      # 索引为什么没用上（四种失效 + 一个混合）
 ./run.sh LeftPrefix     # 最左前缀：(a,b,cc) 上七种 WHERE
 ./run.sh PlanDump       # 取证：原始 EXPLAIN ANALYZE 文本，不做任何加工
+./run.sh IndexShape     # Day 2：索引怎么存的（树高 / 叶子存什么 / 回表）
 ```
 
 `run.sh` 的短名会按 class 文件实际位置在 `day1..day5` 里找，以后加新的一天不用改脚本。
@@ -49,11 +53,15 @@ w09-mysql-index/
 │   │   ├── IndexFail.java              四种失效 + 一个混合，每种配一个改对了的对照
 │   │   ├── LeftPrefix.java             (a,b,cc) 上七种 WHERE，扫描数 2 / 101 / 1001 三档
 │   │   └── PlanDump.java               取证：原始计划文本
+│   ├── day2/
+│   │   └── IndexShape.java             A 推算三层容量 / B 实测树高 / C 叶子存什么 / D 回表
 │   └── support/
 │       ├── Db.java                     建库 / 灌数 / 解析 EXPLAIN ANALYZE / 按显示宽度排版
+│       ├── MvTree.java                 扒开 H2 的 MVMap：树高、叶子、每页条数、key/value 可读化
 │       └── Plan.java                   一条计划的读数：访问路径 + scanCount + index sorted
 ├── day1-result.txt                     三个入口的控制台输出（133 行，连跑两遍逐字一致）
 ├── day1-h2-explain.txt                 15 条原始计划（241 行）
+├── day2-result.txt                     IndexShape 输出（72 行，连跑两遍一致）
 ├── mysql-verify.sql                    MySQL 版脚本，等账号
 ├── run.sh / run.bat
 └── sources.txt
@@ -180,7 +188,55 @@ w09-mysql-index/
 这也解释了为什么 `(a,b,cc)` 建了索引、`WHERE b=?` 还是全表 ——
 索引是「按 a 排序，a 相同再按 b」的，起点都找不到，后面那套顺序自然无从谈起。
 
-## 七、踩的坑
+## 七、Day 2（2026-12-17）· 索引怎么存的（`IndexShape`）
+
+### A · 先算纸笔（[推算]，不是实测）
+
+假设 InnoDB 常识数字：页 16KB、主键 BIGINT 8B、子页指针 6B、每行约 25B 隐藏开销。
+
+```text
+扇出 = 16384 / (8 + 6) = 1170
+100B 行 -> 131 行/叶        1KB 行 -> 15 行/叶
+2 层: 15.3 万 / 1.76 万    3 层: 1.79 亿 / 2053 万    4 层: 2098 亿 / 240.2 亿
+```
+
+三层够装几千万行（1 亿行以内主键查一行最多 3 个页）。**公式是推算，不能和实测 `scanCount` 同表比。**
+
+### B · H2 实测：树高（`MVMap.getRootPage()` 逐页数）
+
+| rows | height | nodes | leaves | entries/leaf | fanout |
+| ---: | ---: | ---: | ---: | :--- | ---: |
+| 1000 | 2 | 1 | 41 | 24..40 | 41.0 |
+| 10000 | 3 | 17 | 416 | 24..40 | 25.4 |
+| 100000 | 4 | 173 | 4166 | 24..40 | 25.1 |
+| 300000 | 4 | 519 | 12499 | 24..48 | 25.1 |
+
+- 行数 ×10、树高 +1；**每页只装 24~40 条、扇出 25 上下**，和推算的 1170 差两个数量级 → H2 10 万行就 4 层。
+- `leafEntries = size`：整行只在叶子里，非叶页只放路标。
+
+### C · 叶子存什么（实测）
+
+| 树 | 叶子 key | 叶子 value |
+| :--- | :--- | :--- |
+| 主表 `T_DATA` | `Long=1`（**主键值**） | 整行 `[1, 1, 1, '1', 1, 0, 0]` |
+| 二级索引 `IX_UID` | `rowid=1000 {uid=0}` | `NULL` |
+| 二级索引 `IX_ABC` | `rowid=100000 {a=0, b=0, cc=0}` | `NULL` |
+
+- 主表 key 跟着主键走：另建 `t_int` 主键 1000000/1000007/1000014，key 就是这三个值（`mainIndexColumn=0`）。
+- 换 VARCHAR 主键 `t_str`：主表 key 退回自增 rowid，主键另占一棵 B 树 `PRIMARY_KEY_4C`。
+- 主键（整型那种）只是主表的别名 `MVDelegateIndex`，不另占树。
+
+### D · 回表（逻辑演示 + 推算）
+
+```text
+IX_UID 最左叶子 -> key = rowid=1000 {uid=0} -> dataMap.get(1000L) -> 整行[1000, 0, 1, '1000', 0, 0, 1]
+```
+
+- 那一步 `dataMap.get(rowid)` 就是回表；SELECT 列全在索引 key 里就不用回 → 覆盖索引。
+- 推算：命中 100 行 × 树高 4 层 = 400 次页访问（覆盖 0 次）。
+  **H2 的 `scanCount` 不数回表（Day 1 F 段：`SELECT *` 与 `SELECT uid` 都是 101），400 是推算值，只回答量级。**
+
+## 八、踩的坑
 
 1. **`b` 一开始写成 `i % 10`，被 `a` 完全决定了。**
    `a = i % 100`，所以 `a = 1` 的行 `i % 10` 恒等于 1 —— `b = 1` 这个条件恒真，
@@ -193,12 +249,20 @@ w09-mysql-index/
    直接打进表格会把列推歪。解析时 `replaceAll("\\s{2,}", " ")` 收一遍。
 4. **第一版把「前缀 LIKE 扫得多」当成结论写了**，实际扫描 1113、命中 1111，是 1:1 ——
    赶紧改成「它的成本来自区间里本来就有这么多值」。**先看数字再写文案**，第 N 次。
+5. **根页往下数，叶子条数只有 69120（少 3 万）** —— 非叶页 `getKeyCount()` 比孩子数少 1
+   （rootKeys=5、孩子 6 个），按 keyCount 循环漏了最后一个孩子。改成「多试一个孩子、越界就停」后
+   `leafEntries = 100000 = size` 对账通过。**遍历树按孩子数走，不是按 key 数走。**
+6. **表名传 `t` 找不到表 → NPE**：H2 把没加引号的标识符存成大写 `T`。查找前统一 `toUpperCase()`。
+7. **「行越宽、一页装越少」的对照没做出来**：`t_wide` 每行带 900 字符 pad，每叶还是 24~32 条，
+   和窄行一个量级 → 整段撤掉，不硬写机制。
 
-## 八、待办
+## 九、待办
 
-- [ ] 拿到 MySQL 账号后跑 `mysql-verify.sql`，重点验三件 H2 量不出来的事：
+- [ ] 拿到 MySQL 账号后跑 `mysql-verify.sql`，重点验 H2 量不出来的四件事：
       覆盖索引（`Extra: Using index`）、低选择性时优化器会不会放弃索引（`type: ALL`）、
-      以及 `key_len` 能不能证明「跳过的列没参与定位」。
+      `key_len` 能不能证明「跳过的列没参与定位」、以及回表的真实页访问（`Handler_read_rnd_next` 增量）。
 - [ ] 把 `mysql-result.txt` 跟 `day1-result.txt` 逐行对照，差异写进 W09 笔记「待验点」。
+- [ ] Day 3 收尾封板：覆盖索引 / 回表两格按「结构已实测（叶子只存索引列+rowid）、收益待 MySQL」的口径处理；
+      照前几周写一份 `BoardCheck`（断言里不许放 `map=table.4` / `index.7` 这类会随建库次序变的值）。
 - [ ] `02-code/lab/` 下 7 个规划目录至今是空的（M2 封板时记过一次）。
       `04-slow-sql-explain` 本周正好用得上 —— 要么真用起来，要么删掉，别一直挂着。

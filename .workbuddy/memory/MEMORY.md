@@ -8,17 +8,17 @@
 
 **三条规则**：① 60 分钟产出「知识点 / 代码 / 笔记」任意两样即算数，只有「没打开 IDE」才算失败；② **取消补课**，断档后从当天该做的那一小步接着走；③ 只细化当前与下一个里程碑。
 
-## 当前状态（2026-12-11）
+## 当前状态（2026-12-17）
 
 M0 封板 10-27 → M1 封板 11-20 → **M2 封板 12-10（W05 11-25 / W06 11-30 / W07 12-07 / W08 12-10）**，现在进 M3 数据层。
 
-- 已完成：W08 三天全封板；**W09 Day 1（12-11，索引省了什么 + 四失效 + 最左前缀）**。
-- **下一步：W09 Day 2 = 索引怎么存的**（B+Tree 三层装多少行要算不要背 / 聚簇 vs 二级索引叶子 / 回表）。
-  ⚠️ 回表在 H2 上量不出来（`SELECT *` 与 `SELECT uid` 读数完全一样），推算值不许和实测 `scanCount` 同表。
+- 已完成：W08 三天全封板；**W09 Day 1（12-11，索引省了什么 + 四失效 + 最左前缀）+ Day 2（12-17，索引怎么存的：树高 / 聚簇 / 二级索引 / 回表）**。
+- **下一步：W09 Day 3 = 收尾封板**（覆盖索引 / 回表按「结构已实测、收益待 MySQL」口径 + `day3/BoardCheck` 断言 + 笔记改 🟩 + `PROGRESS.md` 9/48 + 下一时间盒 W10 EXPLAIN）。
+  ⚠️ 回表收益在 H2 上量不出来（`scanCount` 不数回表），推算的 400 次页访问不许和实测 101 同表。
 - **MySQL 装了但进不去**：`E:\MySQL\MySQL Server 8.0`，3306 在听，root 密码未知（全 `1045`）。
-  别重置它；MySQL 版验证脚本在 `w09-mysql-index/mysql-verify.sql`，等账号。
+  别重置它；MySQL 版验证脚本在 `w09-mysql-index/mysql-verify.sql`（Day 2 加了第 9 段：回表 Handler 对比），等账号。
   本周读数一律标「H2 上实测」，H2 的 `EXPLAIN ANALYZE` → `scanCount` 就是「扫了多少行」。
-- 题库：Java基础 24 / Java并发 12 / Spring **35** / MySQL **2**。
+- 题库：Java基础 24 / Java并发 12 / Spring **35** / MySQL **4**。
 - 待办：`pom.xml` 仍未验证（本机无 Maven，从 W05 挂到现在）；`readOnly` 只对 H2 成立，换 MySQL 要重跑 w07 `BoardCheck` 的 S7；`02-code/lab/` 七个规划目录全程是空的，要删或真用。
 
 ## 目录职责
@@ -59,6 +59,7 @@ M0 封板 10-27 → M1 封板 11-20 → **M2 封板 12-10（W05 11-25 / W06 11-3
 - **W08 异步 Day 1（12-07）**：**判据只有一个 —— 方法体在哪个线程**；耗时会被三件事骗（CGLIB 空壳上 `sleep(0)` 让 `callMs=1`、冷启动 105ms、Windows 15.6ms 精度 300→310~330）。**「配了池」≠「池生效」**：多个 `TaskExecutor` 又没 `@Primary`、没一个叫 `taskExecutor` → `getBean(TaskExecutor.class)` 抛 `NoUniqueBeanDefinition` → `AsyncExecutionInterceptor:158` 兜底 `new SimpleAsyncTaskExecutor()`，只留一句 INFO（`:256-257`），8 任务开 8 线程且**更快**（153 vs 577ms）。默认执行器就是它（`doExecute:244-247` 一任务一线程），**线程名 = 类短名 + 序号**（`CustomizableThreadCreator:173-174`）；executor 每拦截器一实例（`:106` `SingletonSupplier`），序号跨调用连续。
 - **W08 Day 2（12-09，异步 + 事务边界）**：子线程 `active=false`、`getResource(ds)=null` → ① 看不见外层未提交行（另一条连接）② 自己写的行 autocommit 落地、外层回滚带不走（账本 `[1,2,201]`，101 没了）。**`@Async` + `@Transactional` 同一方法 → 异步在外层、事务在内层，事务是真的**：`AsyncAnnotationBeanPostProcessor:91-93` 的 `setBeforeExistingAdvisors(true)` + `AbstractAdvisingBeanPostProcessor:76-77` 的 `addAdvisor(0,…)`，实测 `begin`/`commit` 线程名都是 `async-1`。`afterCommit` 里 `active` 仍为 `true`（清理排在回调后）但已能读到已提交数据 —— 发消息/发异步的正经位置。**`void` 的异常只有一个去向**：`AsyncExecutionInterceptor:123-125` catch 后交给 `SimpleAsyncUncaughtExceptionHandler` 打一条 ERROR，数据不回滚；`Future` 才会随 `get()` 抛 `ExecutionException`，**不 get 就没人知道**。
 - **W08 Day 3（12-10，上下文 + 封板）**：普通 `ThreadLocal` 在异步里是 `null`，但**在子线程自己 set 又读得到** → `null` 是「没设过」不是「被清空」；`RequestContextHolder` 默认 holder 就是 `NamedThreadLocal`（`:50-51`）。**`InheritableThreadLocal` 只在建线程那一刻抄一次**（JDK `Thread:456-458`）：池先建再 set → `null`；池复用 → 读到上一条任务的 `task-1`，**脏值比 null 危险**（不报错，把 A 的 traceId 写进 B 的日志）。`TaskDecorator` 能成，只因 `ThreadPoolTaskExecutor.initializeExecutor:252-272` 覆写了 `execute()` 先 `decorate` 再 `super.execute`（`decorate` 在提交方线程跑）；`submit()` 也走 `execute()`（`:376`），所以 `Future` 返回值同样被装饰；抓 / 放 / `finally` 清三步缺一不可。封板 `AsyncBoard` **20/20**（形态 4 / 执行器 4 / 事务 6 / 异常 3 / 上下文 3）。
+- **W09 索引（H2 2.2.224 实测，不起 Spring，`lib/` 只有 h2）**：Day 1 `scanCount`：`uid=42` 100001→101，**扫描 = 命中 + 1**（区间末尾探测）；`ORDER BY uid LIMIT 10` 扫 10 + `index sorted`；`stat=1` 33335；`(a,b,cc)` 七种 WHERE **2/101/1001**，跳 b 写 a+cc 扫描同「只用 a」但命中 1000→10（过滤≠定位）；WHERE 书写顺序无关；四种失效（函数/运算/隐式转换/左通配）全 100001，前缀 LIKE 1113 命中 1111。Day 2 读 `MVMap.getRootPage()` 逐页数：**每页只装 24~40 条（30 万到 48）、扇出 25 上下 → 1k/1w/10w/30w 行 = 2/3/4/4 层**，`leafEntries=size`；主表 key=主键值（单列整型主键 `mainIndexColumn=0`）、value=整行；**二级索引 key = 索引列+rowid、value=NULL**；VARCHAR 主键主表退回 rowid、主键另占树；**回表 = `dataMap.get(rowid)`**。推算（InnoDB 假设 16KB/14B）：扇出 1170、100B 行 131 行/叶、1KB 15 行/叶 → 三层 1.79 亿 / 2053 万；回表命中 100×树高 4=400 页访问（推算，覆盖 0）。
 
 ## 工作方式的硬教训（按主题合并）
 
@@ -71,6 +72,8 @@ M0 封板 10-27 → M1 封板 11-20 → **M2 封板 12-10（W05 11-25 / W06 11-3
 
 **数字与测量**
 - 不同脚手架的数字不能同表；统一脚手架 + 开头 `warmup()`；**数字接近 0 一律当测量事故**。
+- **推算和实测不许同表**：`[推算]` 要写在输出那一行上（12-17 回表 400 vs `scanCount` 101）；H2 的 B 树数字（每页 24~40 条、扇出 25）不是 InnoDB 的（推算 1170），两边只能比公式。
+- **H2 内部结构可实测**：`MVMap.getRootPage()` 公开；节点页 `getKeyCount()` = 孩子数 - 1（第一版漏最后一个孩子，69120 vs 100000）；表名查找要 `toUpperCase()`（H2 折叠大写）；`t_wide` 对照证不出「行越宽每页越少」→ 没弄清机制不写。
 - **会抖的输出不能当证据**（`$ProxyN`、`$$<hash>`、时间戳、线程数、`conn@identityHashCode` → 用 `ConnTag` 发 `conn#N`）。
 - **静态计数器不归零，后一段就替前一段付账**；换库/换表也要 `reset()`。
 - 改代码后重生成快照，顺手核对文件头写的行数与实际。

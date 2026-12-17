@@ -549,3 +549,27 @@
   第一版把「前缀 LIKE 扫得多」当结论，实际扫 1113 命中 1111 是 1:1 → 先看数字再写文案。
 - 工具坑：`bash <<'EOF'` 里含大量反引号时 shell 解析会报 `unexpected EOF` →
   改用 Write 写 `.py` 再执行（本日两次踩到）。
+
+## 2026-12-17（第三十一次执行 · W09 Day 2 索引怎么存的）
+- 开工回归：12-11 → 12-17 断 5 天（含周末），按口径不补课直接续 Day 2。
+  w09 清空重编（8 java / 11 class，major 61）+ day1 四入口 exit=0 且与 `day1-result.txt` 逐字一致；
+  相邻工程 w08 六入口 exit=0、w07 `BoardCheck` 60/60。`01-notes` 未勾项只剩 W09 覆盖索引/回表（收益待 MySQL）+ 未解锁；
+  `02-code` 只剩 w10+ 的 `.gitkeep`，`lab/` 7 目录仍空 → 无中断代码。
+- 推进 W09 Day 2：新增 `support/MvTree`（读 H2 `MVMap.getRootPage()` 逐页数树高/叶子/每页条数 + key/value 可读化）
+  + `day2/IndexShape`（A 推算 / B 树高实测 / C 叶子存什么 / D 回表）+ `Db.table(head, rows)` 重载；
+  产出 `day2-result.txt`（72 行，连跑两遍一致）。无新增依赖。
+- 三条结论：① 推算扇出 1170、100B 行 131 行/叶 → 三层 1.79 亿；H2 实测每页只 24~40 条、扇出 25 上下 →
+  1k/1w/10w/30w 行 = 2/3/4/4 层，`leafEntries=size` → **层数由一页装多少决定**，两引擎数字不能同表比。
+  ② 主表 key=主键值（单列整型主键 `mainIndexColumn=0`）、value=整行；二级索引 key=索引列+rowid、value=NULL；
+  VARCHAR 主键主表退回 rowid、主键另占树。③ 回表=`dataMap.get(rowid)`；收益推算 100×4=400 页访问（覆盖 0），
+  `scanCount` 不数回表（Day 1 F 段）不许同表。
+- 同步：W09 笔记（勾三格共五格 + Day 2 整节 6 小节 + 踩坑 +3 + 面试 +9 + 参考要点 Q4/Q5 + 打卡）、
+  README（§七 + 坑 5~7 + 待办 + 目录树）、`mysql-verify.sql` 第 9 段（回表 Handler 对比）、`MySQL.md` 2 → 4 题、
+  `today.md`（12-17 + 下一时间盒 W09 Day 3 封板）、`MILESTONES.md`（进展行 + Day 2 段 + 下一时间盒）、
+  项目 `MEMORY.md`、`2026-12-17.md`。
+- 下次起点：**W09 Day 3 = 收尾封板**（覆盖索引 / 回表按「结构已实测、收益待 MySQL」口径 + `day3/BoardCheck` 断言 +
+  笔记改 🟩 + `PROGRESS.md` 9/48 + 下一时间盒 W10 EXPLAIN）。断言里别放 `map=table.4` / `index.7` 这类会变的值。
+- 本次坑（已进 MEMORY）：非叶页 `getKeyCount()` 比孩子数少 1（第一版只数出 69120，改成多试一个孩子后对账 100000）；
+  H2 表名大写折叠；「行宽→每页更少」的 `t_wide` 对照没复现出差异已撤；`./run.sh` 会把 javac 两行打进快照 → 快照用直接 java。
+- 注意：编辑 MILESTONES 进展行时 `old_string` 截断了行尾，留下残余片段（已用脚本修回）——
+  长表格行做 Edit 必须整行或带唯一行尾锚点。

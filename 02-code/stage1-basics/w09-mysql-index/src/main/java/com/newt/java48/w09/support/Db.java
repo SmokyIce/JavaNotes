@@ -141,9 +141,15 @@ public final class Db {
 
     /** 一张五列表：场景 / 访问路径 / 扫描行数 / 命中行数 / 备注。 */
     public static void table(List<String[]> rows) {
-        String[] head = {"case", "access path", "scanned", "matched", "extra"};
+        table(new String[]{"case", "access path", "scanned", "matched", "extra"}, rows);
+    }
+
+    /** 任意列数的表：head 是表头，rows 每行一个数组。 */
+    public static void table(String[] head, List<String[]> rows) {
         int[] w = new int[head.length];
-        for (int i = 0; i < head.length; i++) w[i] = head[i].length();
+        for (int i = 0; i < head.length; i++) {
+            w[i] = displayWidth(head[i]);
+        }
         for (String[] r : rows) {
             for (int i = 0; i < r.length && i < w.length; i++) {
                 w[i] = Math.max(w[i], displayWidth(r[i]));

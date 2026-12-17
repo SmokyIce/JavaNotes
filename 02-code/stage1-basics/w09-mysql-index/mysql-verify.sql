@@ -5,6 +5,7 @@
 --        所以 Day 1 的读数是在 H2 上取的（见 day1-result.txt）。
 --        H2 的 scanCount 能回答「扫了多少行」，但回答不了
 --        「有没有回表」「优化器放没放弃索引」—— 这两件事只能在这里验。
+--  Day 2 追加第 9 段：回表（覆盖索引与 SELECT * 的 Handler 增量对比）。
 --
 --  用法：mysql -u <user> -p < mysql-verify.sql > mysql-result.txt
 --        然后跟 day1-result.txt 逐行对照，差异写进笔记「待验点」。
@@ -112,6 +113,23 @@ EXPLAIN SELECT * FROM t WHERE b = 1 AND a = 1;             -- 与 a+b 完全同�
 -- key_len 就是「用到了几个字节的索引」，是最左前缀最直接的证据：
 --   INT 允许 NULL 占 5 字节（4 + 1 标记位），三列全用上应当是 15。
 --   这一栏比「扫了多少行」更细 —— 它能告诉你「跳过的列到底有没有参与定位」。
+
+-- ---------- 9 回表：覆盖索引 vs SELECT *，比 Handler 增量（Day 2 追加） ----------
+--  H2 上这两条读数一样（Day 1 F 段：都是 101）；MySQL 上应当看得出差别 ——
+--  SELECT * 要拿 rowid 回主表取其余列，每次回表都是一次按主键定位。
+--  期望：SELECT * 的 Handler_read_key 增量明显更大（每行一次回表）。
+FLUSH STATUS;
+EXPLAIN ANALYZE SELECT uid FROM t WHERE uid = 42;   -- 覆盖：Extra 有 Using index
+SHOW SESSION STATUS WHERE Variable_name IN
+  ('Handler_read_key','Handler_read_next','Handler_read_rnd_next');
+
+FLUSH STATUS;
+EXPLAIN ANALYZE SELECT * FROM t WHERE uid = 42;     -- 不覆盖：要回表
+SHOW SESSION STATUS WHERE Variable_name IN
+  ('Handler_read_key','Handler_read_next','Handler_read_rnd_next');
+
+--  对照 H2 Day 2 D 段的推算：命中 100 行 × 树高 4 层 = 400 次页访问（0 次回表为覆盖）。
+--  MySQL 上 Handler_read_key 的增量就是「回表次数」的实测版本，拿来替换那个推算值。
 
 -- ============================================================
 --  收尾
