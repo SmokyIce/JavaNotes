@@ -7,7 +7,7 @@
 
 > 交互版进度看板见 `java-48week-roadmap.html`（同样降级为参考）。
 
-**已完成：8 / 48 周（W01–W08 已封板，17%）**（不再作为考核指标）
+**已完成：9 / 48 周（W01–W09 已封板，19%）**（不再作为考核指标）
 
 | 周 | 阶段 | 主题 | 笔记 | 代码 | 完成 |
 | :--- | :--- | :--- | :--- | :--- | :--: |
@@ -19,7 +19,7 @@
 | W06 | 第一阶段 · 打基础 | Spring AOP | [笔记](../01-notes/stage1-basics/W06-Spring-AOP.md) | `02-code/stage1-basics/w06-spring-aop/` | [x] |
 | W07 | 第一阶段 · 打基础 | Spring 事务 ⭐ 重点周 | [笔记](../01-notes/stage1-basics/W07-Spring事务(重点).md) | `02-code/stage1-basics/w07-spring-transaction/` | [x] |
 | W08 | 第一阶段 · 打基础 | Spring 异步 ⭐ 重点周 | [笔记](../01-notes/stage1-basics/W08-Spring异步(重点).md) | `02-code/stage1-basics/w08-spring-async/` | [x] |
-| W09 | 第一阶段 · 打基础 | MySQL 索引 | [笔记](../01-notes/stage1-basics/W09-MySQL索引.md) | `02-code/stage1-basics/w09-mysql-index/` | [ ] |
+| W09 | 第一阶段 · 打基础 | MySQL 索引 | [笔记](../01-notes/stage1-basics/W09-MySQL索引.md) | `02-code/stage1-basics/w09-mysql-index/` | [x] |
 | W10 | 第一阶段 · 打基础 | EXPLAIN | [笔记](../01-notes/stage1-basics/W10-EXPLAIN.md) | `02-code/stage1-basics/w10-explain/` | [ ] |
 | W11 | 第一阶段 · 打基础 | MySQL 事务与锁 | [笔记](../01-notes/stage1-basics/W11-MySQL事务与锁.md) | `02-code/stage1-basics/w11-mysql-transaction-lock/` | [ ] |
 | W12 | 第一阶段 · 打基础 | Redis 基础 | [笔记](../01-notes/stage1-basics/W12-Redis基础.md) | `02-code/stage1-basics/w12-redis-basics/` | [ ] |

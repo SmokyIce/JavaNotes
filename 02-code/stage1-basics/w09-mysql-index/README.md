@@ -37,6 +37,7 @@ export PATH="/c/Program Files/Java/jdk-17/bin:$PATH"   # 固定 17，别让默�
 ./run.sh LeftPrefix     # 最左前缀：(a,b,cc) 上七种 WHERE
 ./run.sh PlanDump       # 取证：原始 EXPLAIN ANALYZE 文本，不做任何加工
 ./run.sh IndexShape     # Day 2：索引怎么存的（树高 / 叶子存什么 / 回表）
+./run.sh BoardCheck     # Day 3：封板自检，34 条断言，任一条不成立即 exit=1
 ```
 
 `run.sh` 的短名会按 class 文件实际位置在 `day1..day5` 里找，以后加新的一天不用改脚本。
@@ -55,6 +56,8 @@ w09-mysql-index/
 │   │   └── PlanDump.java               取证：原始计划文本
 │   ├── day2/
 │   │   └── IndexShape.java             A 推算三层容量 / B 实测树高 / C 叶子存什么 / D 回表
+│   ├── day3/
+│   │   └── BoardCheck.java             封板自检：34 条断言（扫描数 / 最左 / 失效 / 树高 / 叶子 / 回表覆盖）
 │   └── support/
 │       ├── Db.java                     建库 / 灌数 / 解析 EXPLAIN ANALYZE / 按显示宽度排版
 │       ├── MvTree.java                 扒开 H2 的 MVMap：树高、叶子、每页条数、key/value 可读化
@@ -62,6 +65,7 @@ w09-mysql-index/
 ├── day1-result.txt                     三个入口的控制台输出（133 行，连跑两遍逐字一致）
 ├── day1-h2-explain.txt                 15 条原始计划（241 行）
 ├── day2-result.txt                     IndexShape 输出（72 行，连跑两遍一致）
+├── day3-result.txt                     BoardCheck 输出（94 行，34/34，连跑两遍一致）
 ├── mysql-verify.sql                    MySQL 版脚本，等账号
 ├── run.sh / run.bat
 └── sources.txt
@@ -236,7 +240,40 @@ IX_UID 最左叶子 -> key = rowid=1000 {uid=0} -> dataMap.get(1000L) -> 整行[
 - 推算：命中 100 行 × 树高 4 层 = 400 次页访问（覆盖 0 次）。
   **H2 的 `scanCount` 不数回表（Day 1 F 段：`SELECT *` 与 `SELECT uid` 都是 101），400 是推算值，只回答量级。**
 
-## 八、踩的坑
+## 八、Day 3（2026-12-18）· 收尾封板（`BoardCheck`）
+
+### 覆盖索引 / 回表按什么口径勾
+
+- **结构已实测**：二级索引叶子只存「索引列 + rowid」、value 是 NULL；回表 = `dataMap.get(rowid)`。
+- **收益待 MySQL**：`scanCount` 不数回表（`SELECT *` 与 `SELECT uid` 都是 101），收益只能推算。
+
+| 写法（`WHERE uid = 42`，命中 100 行，树高 4） | 叶子里有吗 | 回表次数 | 页访问 | 口径 |
+| :--- | :--- | ---: | ---: | :--- |
+| `SELECT *`（要 7 列） | 只有 `uid`，不够 | 100 | 100 × 4 = **400** | **推算** |
+| `SELECT uid`（只要 uid） | 有了 | 0 | **0** | **机制** |
+
+### 34 条断言（六段）
+
+| 段 | 条数 | 内容 |
+| :--- | ---: | :--- |
+| S1 扫描数 | 6 | 100001 → 101；范围 601/600；排序 10 + `index sorted`；低选择性 33335；优化器选 `IX_UID` |
+| S2 最左前缀 | 6 | 2 / 101 / 1001；跳 b 扫 1001 命中 10；起点缺失 100001；倒着写同样 101 |
+| S3 四种失效 | 5 | 函数 / 运算 / 隐式转换 / 左通配全 100001，各配对照；混合条件扫 501 命中 1 |
+| S4 树高与每页条数 | 6 | 2 / 3 / 4 / 4 层；每页 24~40 条（30 万到 48）；扇出 25 上下；[推算] 1170 vs 实测 25 |
+| S5 叶子存什么 | 7 | 主表 key=主键值、value=整行 7 列；`t_int` key 跟主键走；VARCHAR 主键退回 rowid、主键另占树；`IX_UID` / `IX_ABC` 的 key 与 value=NULL |
+| S6 回表与覆盖 | 4 | `dataMap.get(rowid)` 取回整行；覆盖判据；两个 SELECT 都是 101；[推算] 100 × 4 = 400 ≠ 实测 101 |
+
+实测 **34 / 34 通过**、`exit=0`，连跑两遍输出逐字一致；`day3-result.txt` 94 行。
+
+**负向验证**：把 S1-1 的期望改坏（`scan == 100001` → `== 1`）单独编一份跑一遍 →
+`33 / 34`、`exit=1`、封板失败提示 —— 断言可以失败，不是只会亮的装饰。
+（第一次做负向验证时 classpath 写了 Git Bash 的 `/tmp/neg-out`，Java 在 Windows 上不认，
+加载的还是 `out/` 里的旧 class，结果仍是 34/34；换成 `cygpath -w` 的 Windows 路径才对。）
+
+**断言里不写会抖的值**：`map=table.4` / `index.7` 这类编号一律不进断言；
+`PRIMARY_KEY_5` 这种名字只在 detail 里打出来，不做判断。
+
+## 九、踩的坑
 
 1. **`b` 一开始写成 `i % 10`，被 `a` 完全决定了。**
    `a = i % 100`，所以 `a = 1` 的行 `i % 10` 恒等于 1 —— `b = 1` 这个条件恒真，
@@ -256,13 +293,11 @@ IX_UID 最左叶子 -> key = rowid=1000 {uid=0} -> dataMap.get(1000L) -> 整行[
 7. **「行越宽、一页装越少」的对照没做出来**：`t_wide` 每行带 900 字符 pad，每叶还是 24~32 条，
    和窄行一个量级 → 整段撤掉，不硬写机制。
 
-## 九、待办
+## 十、待办
 
 - [ ] 拿到 MySQL 账号后跑 `mysql-verify.sql`，重点验 H2 量不出来的四件事：
       覆盖索引（`Extra: Using index`）、低选择性时优化器会不会放弃索引（`type: ALL`）、
       `key_len` 能不能证明「跳过的列没参与定位」、以及回表的真实页访问（`Handler_read_rnd_next` 增量）。
-- [ ] 把 `mysql-result.txt` 跟 `day1-result.txt` 逐行对照，差异写进 W09 笔记「待验点」。
-- [ ] Day 3 收尾封板：覆盖索引 / 回表两格按「结构已实测（叶子只存索引列+rowid）、收益待 MySQL」的口径处理；
-      照前几周写一份 `BoardCheck`（断言里不许放 `map=table.4` / `index.7` 这类会随建库次序变的值）。
+- [ ] 把 `mysql-result.txt` 跟 `day1-result.txt` / `day2-result.txt` / `day3-result.txt` 逐行对照，差异写进 W09 笔记「待验点」。
 - [ ] `02-code/lab/` 下 7 个规划目录至今是空的（M2 封板时记过一次）。
-      `04-slow-sql-explain` 本周正好用得上 —— 要么真用起来，要么删掉，别一直挂着。
+      `04-slow-sql-explain` 下周（W10 EXPLAIN）正好用得上 —— 要么真用起来，要么删掉，别一直挂着。

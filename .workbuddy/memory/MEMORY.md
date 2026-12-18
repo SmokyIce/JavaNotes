@@ -8,17 +8,17 @@
 
 **三条规则**：① 60 分钟产出「知识点 / 代码 / 笔记」任意两样即算数，只有「没打开 IDE」才算失败；② **取消补课**，断档后从当天该做的那一小步接着走；③ 只细化当前与下一个里程碑。
 
-## 当前状态（2026-12-17）
+## 当前状态（2026-12-18）
 
-M0 封板 10-27 → M1 封板 11-20 → **M2 封板 12-10（W05 11-25 / W06 11-30 / W07 12-07 / W08 12-10）**，现在进 M3 数据层。
+M0 封板 10-27 → M1 封板 11-20 → **M2 封板 12-10（W05 11-25 / W06 11-30 / W07 12-07 / W08 12-10）**，M3 数据层进行中。
 
-- 已完成：W08 三天全封板；**W09 Day 1（12-11，索引省了什么 + 四失效 + 最左前缀）+ Day 2（12-17，索引怎么存的：树高 / 聚簇 / 二级索引 / 回表）**。
-- **下一步：W09 Day 3 = 收尾封板**（覆盖索引 / 回表按「结构已实测、收益待 MySQL」口径 + `day3/BoardCheck` 断言 + 笔记改 🟩 + `PROGRESS.md` 9/48 + 下一时间盒 W10 EXPLAIN）。
-  ⚠️ 回表收益在 H2 上量不出来（`scanCount` 不数回表），推算的 400 次页访问不许和实测 101 同表。
+- 已完成：**W09 全封板（12-18）**：Day 1（12-11，索引省了什么）→ Day 2（12-17，索引怎么存的）→ Day 3（12-18，覆盖索引 / 回表收口 + `day3/BoardCheck` **34/34** + 负向验证 `exit=1`），七格全勾，`PROGRESS.md` 9/48。
+- **下一步：W10 Day 1 = EXPLAIN 十列先对号**（`w10-explain/` 从 `.gitkeep` 建工程，`lib/` 从 w09 拷 `h2-2.2.224.jar`；先只读试连 MySQL，仍 `1045` 就继续 H2 口径；列清 `type`/`possible_keys`/`key`/`key_len`/`rows`/`filtered`/`Extra` 各回答什么，H2 能对上哪些；`ExplainCases` 造 10 条 SQL；顺手决定 `lab/04-slow-sql-explain` 删还是用）。
+  ⚠️ 覆盖索引 / 回表口径：**结构已实测（叶子只存索引列+rowid、回表=`dataMap.get(rowid)`），收益只推算**（400 vs 0）；H2 `scanCount` 不数回表（`SELECT *` 与 `SELECT uid` 都 101），推算不许与实测同表。
 - **MySQL 装了但进不去**：`E:\MySQL\MySQL Server 8.0`，3306 在听，root 密码未知（全 `1045`）。
-  别重置它；MySQL 版验证脚本在 `w09-mysql-index/mysql-verify.sql`（Day 2 加了第 9 段：回表 Handler 对比），等账号。
+  别重置它；MySQL 版验证脚本在 `w09-mysql-index/mysql-verify.sql`（9 段，含回表 Handler 对比），等账号。
   本周读数一律标「H2 上实测」，H2 的 `EXPLAIN ANALYZE` → `scanCount` 就是「扫了多少行」。
-- 题库：Java基础 24 / Java并发 12 / Spring **35** / MySQL **4**。
+- 题库：Java基础 24 / Java并发 12 / Spring **35** / MySQL **5**。
 - 待办：`pom.xml` 仍未验证（本机无 Maven，从 W05 挂到现在）；`readOnly` 只对 H2 成立，换 MySQL 要重跑 w07 `BoardCheck` 的 S7；`02-code/lab/` 七个规划目录全程是空的，要删或真用。
 
 ## 目录职责
@@ -59,7 +59,7 @@ M0 封板 10-27 → M1 封板 11-20 → **M2 封板 12-10（W05 11-25 / W06 11-3
 - **W08 异步 Day 1（12-07）**：**判据只有一个 —— 方法体在哪个线程**；耗时会被三件事骗（CGLIB 空壳上 `sleep(0)` 让 `callMs=1`、冷启动 105ms、Windows 15.6ms 精度 300→310~330）。**「配了池」≠「池生效」**：多个 `TaskExecutor` 又没 `@Primary`、没一个叫 `taskExecutor` → `getBean(TaskExecutor.class)` 抛 `NoUniqueBeanDefinition` → `AsyncExecutionInterceptor:158` 兜底 `new SimpleAsyncTaskExecutor()`，只留一句 INFO（`:256-257`），8 任务开 8 线程且**更快**（153 vs 577ms）。默认执行器就是它（`doExecute:244-247` 一任务一线程），**线程名 = 类短名 + 序号**（`CustomizableThreadCreator:173-174`）；executor 每拦截器一实例（`:106` `SingletonSupplier`），序号跨调用连续。
 - **W08 Day 2（12-09，异步 + 事务边界）**：子线程 `active=false`、`getResource(ds)=null` → ① 看不见外层未提交行（另一条连接）② 自己写的行 autocommit 落地、外层回滚带不走（账本 `[1,2,201]`，101 没了）。**`@Async` + `@Transactional` 同一方法 → 异步在外层、事务在内层，事务是真的**：`AsyncAnnotationBeanPostProcessor:91-93` 的 `setBeforeExistingAdvisors(true)` + `AbstractAdvisingBeanPostProcessor:76-77` 的 `addAdvisor(0,…)`，实测 `begin`/`commit` 线程名都是 `async-1`。`afterCommit` 里 `active` 仍为 `true`（清理排在回调后）但已能读到已提交数据 —— 发消息/发异步的正经位置。**`void` 的异常只有一个去向**：`AsyncExecutionInterceptor:123-125` catch 后交给 `SimpleAsyncUncaughtExceptionHandler` 打一条 ERROR，数据不回滚；`Future` 才会随 `get()` 抛 `ExecutionException`，**不 get 就没人知道**。
 - **W08 Day 3（12-10，上下文 + 封板）**：普通 `ThreadLocal` 在异步里是 `null`，但**在子线程自己 set 又读得到** → `null` 是「没设过」不是「被清空」；`RequestContextHolder` 默认 holder 就是 `NamedThreadLocal`（`:50-51`）。**`InheritableThreadLocal` 只在建线程那一刻抄一次**（JDK `Thread:456-458`）：池先建再 set → `null`；池复用 → 读到上一条任务的 `task-1`，**脏值比 null 危险**（不报错，把 A 的 traceId 写进 B 的日志）。`TaskDecorator` 能成，只因 `ThreadPoolTaskExecutor.initializeExecutor:252-272` 覆写了 `execute()` 先 `decorate` 再 `super.execute`（`decorate` 在提交方线程跑）；`submit()` 也走 `execute()`（`:376`），所以 `Future` 返回值同样被装饰；抓 / 放 / `finally` 清三步缺一不可。封板 `AsyncBoard` **20/20**（形态 4 / 执行器 4 / 事务 6 / 异常 3 / 上下文 3）。
-- **W09 索引（H2 2.2.224 实测，不起 Spring，`lib/` 只有 h2）**：Day 1 `scanCount`：`uid=42` 100001→101，**扫描 = 命中 + 1**（区间末尾探测）；`ORDER BY uid LIMIT 10` 扫 10 + `index sorted`；`stat=1` 33335；`(a,b,cc)` 七种 WHERE **2/101/1001**，跳 b 写 a+cc 扫描同「只用 a」但命中 1000→10（过滤≠定位）；WHERE 书写顺序无关；四种失效（函数/运算/隐式转换/左通配）全 100001，前缀 LIKE 1113 命中 1111。Day 2 读 `MVMap.getRootPage()` 逐页数：**每页只装 24~40 条（30 万到 48）、扇出 25 上下 → 1k/1w/10w/30w 行 = 2/3/4/4 层**，`leafEntries=size`；主表 key=主键值（单列整型主键 `mainIndexColumn=0`）、value=整行；**二级索引 key = 索引列+rowid、value=NULL**；VARCHAR 主键主表退回 rowid、主键另占树；**回表 = `dataMap.get(rowid)`**。推算（InnoDB 假设 16KB/14B）：扇出 1170、100B 行 131 行/叶、1KB 15 行/叶 → 三层 1.79 亿 / 2053 万；回表命中 100×树高 4=400 页访问（推算，覆盖 0）。
+- **W09 索引（H2 2.2.224 实测，不起 Spring，`lib/` 只有 h2）**：Day 1 `scanCount`：`uid=42` 100001→101，**扫描 = 命中 + 1**（区间末尾探测）；`ORDER BY uid LIMIT 10` 扫 10 + `index sorted`；`stat=1` 33335；`(a,b,cc)` 七种 WHERE **2/101/1001**，跳 b 写 a+cc 扫描同「只用 a」但命中 1000→10（过滤≠定位）；WHERE 书写顺序无关；四种失效（函数/运算/隐式转换/左通配）全 100001，前缀 LIKE 1113 命中 1111。Day 2 读 `MVMap.getRootPage()` 逐页数：**每页只装 24~40 条（30 万到 48）、扇出 25 上下 → 1k/1w/10w/30w 行 = 2/3/4/4 层**，`leafEntries=size`；主表 key=主键值（单列整型主键 `mainIndexColumn=0`）、value=整行；**二级索引 key = 索引列+rowid、value=NULL**；VARCHAR 主键主表退回 rowid、主键另占树；**回表 = `dataMap.get(rowid)`**。推算（InnoDB 假设 16KB/14B）：扇出 1170、100B 行 131 行/叶、1KB 15 行/叶 → 三层 1.79 亿 / 2053 万；回表命中 100×树高 4=400 页访问（推算，覆盖 0）。Day 3 封板 `day3/BoardCheck` **34/34**（扫描 6 / 最左 6 / 失效 5 / 树高 6 / 叶子 7 / 回表覆盖 4），负向验证 `exit=1`；覆盖判据一句话：**SELECT 要的列 ⊆ 索引叶子给的列（索引列 + rowid）**；对比表 400 vs 0 标「推算 / 机制」，H2 两个 SELECT 都 101 → 400 不进实测表；断言只钉访问路径与代价，不钉 node 文本（`b=? AND a=?` 的 H2 文本条件顺序随书写走）。
 
 ## 工作方式的硬教训（按主题合并）
 
@@ -88,6 +88,7 @@ M0 封板 10-27 → M1 封板 11-20 → **M2 封板 12-10（W05 11-25 / W06 11-3
 - **读数要带「是哪条线程读的」**：`println(Thread.currentThread())` 打的是打印线程，不等于读变量的线程（12-10 栽过）→ 让被调方把「值 + 线程名」一起返回。
 - **线程本地变量每段之前必须 `remove()`**：不清就让池线程带着上一段的值进来，读数会归因到错的变量上（12-10 B2/B3 都读到 `main-v1`）。
 - **永远绿的断言只是装饰**：封板第一条要能失败才叫证据（12-10 S1-4 把 `cost` 设 300ms 当对照，否则 `final` 那格怎么跑都绿）。
+- **负向验证要确认跑的是改坏的那份 class**：12-18 改坏一条期望做验证，classpath 写了 Git Bash 的 `/tmp/neg-out`，Windows 版 Java 不认，加载的还是 `out/` 旧 class，仍报 34/34 → 用 `cygpath -w` 转 Windows 路径后立刻 33/34、`exit=1`。断言也别钉比结论更死的字符串（H2 计划文本按书写顺序打印条件，`b=? AND a=?` 与 `a=? AND b=?` 的 node 文本不同、索引与扫描数相同）。
 
 **并发脚手架**
 - 靠概率的实验不能当结论；**先让人睡着再发生事件**；`join`/`wait`/IO 不许写在 `synchronized` 里。

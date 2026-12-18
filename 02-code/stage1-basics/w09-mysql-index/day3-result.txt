@@ -1,0 +1,94 @@
+==================== day3/BoardCheck ====================
+W09 封板自检 · H2 2.2.224（lib/ 只有这一个 jar）/ JDK 17.0.12
+34 条断言：扫描数 6 / 最左前缀 6 / 四种失效 5 / 树高与每页条数 6 / 叶子存什么 7 / 回表与覆盖 4
+口径：S1~S5 是 H2 2.2.224 上的实测；S6 的结构实测，回表次数是推算，两者不同表
+
+=== S1 索引到底省了什么 · 看扫了多少行，不看毫秒 ===
+    ✓ S1-1 无索引等值：T.tableScan 扫 100001，命中 100   node=T.tableScan scan=100001 matched=100
+    ✓ S1-2 有 ix_uid：走 IX_UID 扫 101，命中 100，扫描 = 命中 + 1   node=IX_UID: UID = 42 scan=101 matched=100
+    ✓ S1-3 范围查询：BETWEEN 40 AND 45 扫 601、命中 600（6 个值 × 100 行 + 1）   node=IX_UID: UID >= 40 AND UID <= 45 scan=601 matched=600
+    ✓ S1-4 排序：ORDER BY uid 扫 10 且 index sorted；ORDER BY stat 全表 100001 且无   uid=10/index sorted stat=100001/-
+    ✓ S1-5 低选择性 stat=1：仍走 IX_STAT，但扫 33335、命中 33334（只缩到三分之一）   node=IX_STAT: STAT = 1 scan=33335 matched=33334
+    ✓ S1-6 两个索引都在：优化器选 IX_UID（扫 101），不选低选择性的 IX_STAT   node=IX_UID: UID = 5 scan=101
+=== S2 最左前缀 · 能定位的是「从最左列起、连续相等的那一段」 ===
+    ✓ S2-1 a+b+cc 三列全用：走 IX_ABC 扫 2、命中 1   scan=2 matched=1
+    ✓ S2-2 a+b：走 IX_ABC 扫 101、命中 100   scan=101 matched=100
+    ✓ S2-3 只用 a：走 IX_ABC 扫 1001、命中 1000   scan=1001 matched=1000
+    ✓ S2-4 跳过 b 写 a+cc：扫 1001（和只用 a 一样），但命中 10 —— 过滤了、没减少扫描   scan=1001 matched=10
+    ✓ S2-5 起点缺失：只用 b 或只用 cc 都是 tableScan 扫 100001   b=T.tableScan/100001 cc=T.tableScan/100001
+    ✓ S2-6 倒着写 b=? AND a=?：同样走 IX_ABC 扫 101、命中 100 —— WHERE 书写顺序无关   node=IX_ABC: B = 1 AND A = 1 scan=101 matched=100
+=== S3 四种失效 · 索引按「列的原始值」排序，列一被加工顺序就对不上 ===
+    ✓ S3-1 函数包列：UPPER(code)='42' 全表 100001；改回 code='42' 走 IX_CODE 扫 2   bad=T.tableScan/100001 good=IX_CODE: CODE = '42'/2
+    ✓ S3-2 列参与运算：uid+1=43 全表 100001；改回 uid=42 走 IX_UID 扫 101   bad=T.tableScan/100001 good=IX_UID: UID = 42/101
+    ✓ S3-3 隐式转换：code=42（数字）全表 100001 但结果照样命中 1 行；code='42' 走 IX_CODE 扫 2   bad=T.tableScan/100001 matched=1 good=IX_CODE: CODE = '42'/2
+    ✓ S3-4 左通配：'%42' 全表 100001 命中 1000；'42%' 走 IX_CODE 扫 1113 命中 1111（基本 1:1）   bad=T.tableScan/100001/1000 good=IX_CODE: CODE >= '42' AND CODE < '43'/1113/1111
+    ✓ S3-5 混合条件：走 IX_UID 扫 501 命中 1，UPPER(code) 只在扫出来的行上过滤 —— 不是没走，是只走了一部分   node=IX_UID: UID >= 1 AND UID <= 5 scan=501 matched=1
+=== S4 树高与每页条数 · H2 实测：从 MVMap.getRootPage() 逐页数 ===
+    ✓ S4-1 1 千行：树高 2，每页 24..40 条，leafEntries = 1000 = size   rows=1000 height=2 nodes=1 leaves=41 entries/leaf=24..40 leafEntries=1000 fanout=41.0
+    ✓ S4-2 1 万行：树高 3，每页 24..40 条，leafEntries = 10000 = size   rows=10000 height=3 nodes=17 leaves=416 entries/leaf=24..40 leafEntries=10000 fanout=25.4
+    ✓ S4-3 10 万行：树高 4，每页 24..40 条，leafEntries = 100000 = size   rows=100000 height=4 nodes=173 leaves=4166 entries/leaf=24..40 leafEntries=100000 fanout=25.1
+    ✓ S4-4 30 万行：树高仍是 4（行数 ×10 不再 +1），只是叶子更多   rows=300000 height=4 nodes=519 leaves=12499 entries/leaf=24..48 leafEntries=300000 fanout=25.1
+    ✓ S4-5 扇出：H2 10 万行实测 20~30（实际 25 上下），不是 1170   fanout=25.1
+    ✓ S4-6 [推算] InnoDB 假设：扇出 1170、100B 行 131 行/叶 → 三层 1.79 亿；与 H2 实测 25 差两个数量级，不能同表比   fanout=1170 perLeaf=131/15 3层=179325900 H2fanout=25.1
+=== S5 叶子里存了什么 · 实测：主表按主键聚簇，二级索引只有「索引列 + rowid」 ===
+    ✓ S5-1 主表叶子 key 是主键值（Long=1）、value 是整行 7 列，mainIndexColumn=0   key=Long=1 value=整行[1, 1, 1, '1', 1, 0, 0] mainIndexColumn=0
+    ✓ S5-2 整行只在叶子里：leafEntries = 100000 = size（非叶页只放路标）   rows=100000 height=4 nodes=173 leaves=4166 entries/leaf=24..40 leafEntries=100000 fanout=25.1
+    ✓ S5-3 整型主键只是主表的别名（MVDelegateIndex）：map=null，不另占一棵 B 树   delegate=PRIMARY_KEY_5 map=null dataTrees=1
+    ✓ S5-4 主表 key 跟着主键走：t_int 前三条 key = 1000000 / 1000007 / 1000014（不是自增 rowid）   keys=[1000000, 1000007, 1000014]
+    ✓ S5-5 VARCHAR 主键：主表 key 退回自增 rowid=1、value=整行['k0', 0]；主键另占一棵树（code + rowid）   dataKey=Long=1 dataValue=整行['k0', 0] pkKey=rowid=1 {code='k0'} pkValue=NULL
+    ✓ S5-6 二级索引 IX_UID：列只有 uid，叶子 key = rowid=1000 {uid=0}，value = NULL   cols=[uid] key=rowid=1000 {uid=0} value=NULL
+    ✓ S5-7 二级索引 IX_ABC：列 a,b,cc，叶子 key = rowid=100000 {a=0, b=0, cc=0}，value = NULL   cols=[a, b, cc] key=rowid=100000 {a=0, b=0, cc=0} value=NULL
+=== S6 回表与覆盖索引 · 结构实测；回表次数是推算，不与实测 scanCount 同表 ===
+    ✓ S6-1 回表就是 dataMap.get(rowid)：IX_UID 叶子给 rowid=1000，回主表取回整行[1000, 0, 1, '1000', 0, 0, 1]   rowid=1000 row=整行[1000, 0, 1, '1000', 0, 0, 1]
+    ✓ S6-2 覆盖判据：IX_UID 叶子只有 uid → 只查 uid 能覆盖；SELECT * 的 7 列不在里面，必须回表   indexCols=[uid] SELECT uid covered=true SELECT * covered=false
+    ✓ S6-3 实测：H2 的 scanCount 不区分回表 —— SELECT * 与 SELECT uid 都走 IX_UID、都扫 101、都命中 100   star=IX_UID: UID = 42/101 cover=IX_UID: UID = 42/101 matched=100
+   覆盖 vs 回表（口径：结构 = 实测；次数 = 推算）
+   case        lookups  page access  basis
+   -----------------------------------------------------------------------------
+   SELECT *    100      400          EST: matched(measured) x height(measured)
+   SELECT uid  0        0            MECHANISM: leaf already has uid
+    ✓ S6-4 [推算] 回表代价：命中 100 × 树高 4 = 400 次页访问，覆盖 0 次；400 是推算，不能和实测 101 同表   height=4 matched=100 pages=400 scanCount=101
+
+──────── 封板清单 ────────
+  通过  S1-1 无索引等值：T.tableScan 扫 100001，命中 100   (node=T.tableScan scan=100001 matched=100)
+  通过  S1-2 有 ix_uid：走 IX_UID 扫 101，命中 100，扫描 = 命中 + 1   (node=IX_UID: UID = 42 scan=101 matched=100)
+  通过  S1-3 范围查询：BETWEEN 40 AND 45 扫 601、命中 600（6 个值 × 100 行 + 1）   (node=IX_UID: UID >= 40 AND UID <= 45 scan=601 matched=600)
+  通过  S1-4 排序：ORDER BY uid 扫 10 且 index sorted；ORDER BY stat 全表 100001 且无   (uid=10/index sorted stat=100001/-)
+  通过  S1-5 低选择性 stat=1：仍走 IX_STAT，但扫 33335、命中 33334（只缩到三分之一）   (node=IX_STAT: STAT = 1 scan=33335 matched=33334)
+  通过  S1-6 两个索引都在：优化器选 IX_UID（扫 101），不选低选择性的 IX_STAT   (node=IX_UID: UID = 5 scan=101)
+  通过  S2-1 a+b+cc 三列全用：走 IX_ABC 扫 2、命中 1   (scan=2 matched=1)
+  通过  S2-2 a+b：走 IX_ABC 扫 101、命中 100   (scan=101 matched=100)
+  通过  S2-3 只用 a：走 IX_ABC 扫 1001、命中 1000   (scan=1001 matched=1000)
+  通过  S2-4 跳过 b 写 a+cc：扫 1001（和只用 a 一样），但命中 10 —— 过滤了、没减少扫描   (scan=1001 matched=10)
+  通过  S2-5 起点缺失：只用 b 或只用 cc 都是 tableScan 扫 100001   (b=T.tableScan/100001 cc=T.tableScan/100001)
+  通过  S2-6 倒着写 b=? AND a=?：同样走 IX_ABC 扫 101、命中 100 —— WHERE 书写顺序无关   (node=IX_ABC: B = 1 AND A = 1 scan=101 matched=100)
+  通过  S3-1 函数包列：UPPER(code)='42' 全表 100001；改回 code='42' 走 IX_CODE 扫 2   (bad=T.tableScan/100001 good=IX_CODE: CODE = '42'/2)
+  通过  S3-2 列参与运算：uid+1=43 全表 100001；改回 uid=42 走 IX_UID 扫 101   (bad=T.tableScan/100001 good=IX_UID: UID = 42/101)
+  通过  S3-3 隐式转换：code=42（数字）全表 100001 但结果照样命中 1 行；code='42' 走 IX_CODE 扫 2   (bad=T.tableScan/100001 matched=1 good=IX_CODE: CODE = '42'/2)
+  通过  S3-4 左通配：'%42' 全表 100001 命中 1000；'42%' 走 IX_CODE 扫 1113 命中 1111（基本 1:1）   (bad=T.tableScan/100001/1000 good=IX_CODE: CODE >= '42' AND CODE < '43'/1113/1111)
+  通过  S3-5 混合条件：走 IX_UID 扫 501 命中 1，UPPER(code) 只在扫出来的行上过滤 —— 不是没走，是只走了一部分   (node=IX_UID: UID >= 1 AND UID <= 5 scan=501 matched=1)
+  通过  S4-1 1 千行：树高 2，每页 24..40 条，leafEntries = 1000 = size   (rows=1000 height=2 nodes=1 leaves=41 entries/leaf=24..40 leafEntries=1000 fanout=41.0)
+  通过  S4-2 1 万行：树高 3，每页 24..40 条，leafEntries = 10000 = size   (rows=10000 height=3 nodes=17 leaves=416 entries/leaf=24..40 leafEntries=10000 fanout=25.4)
+  通过  S4-3 10 万行：树高 4，每页 24..40 条，leafEntries = 100000 = size   (rows=100000 height=4 nodes=173 leaves=4166 entries/leaf=24..40 leafEntries=100000 fanout=25.1)
+  通过  S4-4 30 万行：树高仍是 4（行数 ×10 不再 +1），只是叶子更多   (rows=300000 height=4 nodes=519 leaves=12499 entries/leaf=24..48 leafEntries=300000 fanout=25.1)
+  通过  S4-5 扇出：H2 10 万行实测 20~30（实际 25 上下），不是 1170   (fanout=25.1)
+  通过  S4-6 [推算] InnoDB 假设：扇出 1170、100B 行 131 行/叶 → 三层 1.79 亿；与 H2 实测 25 差两个数量级，不能同表比   (fanout=1170 perLeaf=131/15 3层=179325900 H2fanout=25.1)
+  通过  S5-1 主表叶子 key 是主键值（Long=1）、value 是整行 7 列，mainIndexColumn=0   (key=Long=1 value=整行[1, 1, 1, '1', 1, 0, 0] mainIndexColumn=0)
+  通过  S5-2 整行只在叶子里：leafEntries = 100000 = size（非叶页只放路标）   (rows=100000 height=4 nodes=173 leaves=4166 entries/leaf=24..40 leafEntries=100000 fanout=25.1)
+  通过  S5-3 整型主键只是主表的别名（MVDelegateIndex）：map=null，不另占一棵 B 树   (delegate=PRIMARY_KEY_5 map=null dataTrees=1)
+  通过  S5-4 主表 key 跟着主键走：t_int 前三条 key = 1000000 / 1000007 / 1000014（不是自增 rowid）   (keys=[1000000, 1000007, 1000014])
+  通过  S5-5 VARCHAR 主键：主表 key 退回自增 rowid=1、value=整行['k0', 0]；主键另占一棵树（code + rowid）   (dataKey=Long=1 dataValue=整行['k0', 0] pkKey=rowid=1 {code='k0'} pkValue=NULL)
+  通过  S5-6 二级索引 IX_UID：列只有 uid，叶子 key = rowid=1000 {uid=0}，value = NULL   (cols=[uid] key=rowid=1000 {uid=0} value=NULL)
+  通过  S5-7 二级索引 IX_ABC：列 a,b,cc，叶子 key = rowid=100000 {a=0, b=0, cc=0}，value = NULL   (cols=[a, b, cc] key=rowid=100000 {a=0, b=0, cc=0} value=NULL)
+  通过  S6-1 回表就是 dataMap.get(rowid)：IX_UID 叶子给 rowid=1000，回主表取回整行[1000, 0, 1, '1000', 0, 0, 1]   (rowid=1000 row=整行[1000, 0, 1, '1000', 0, 0, 1])
+  通过  S6-2 覆盖判据：IX_UID 叶子只有 uid → 只查 uid 能覆盖；SELECT * 的 7 列不在里面，必须回表   (indexCols=[uid] SELECT uid covered=true SELECT * covered=false)
+  通过  S6-3 实测：H2 的 scanCount 不区分回表 —— SELECT * 与 SELECT uid 都走 IX_UID、都扫 101、都命中 100   (star=IX_UID: UID = 42/101 cover=IX_UID: UID = 42/101 matched=100)
+  通过  S6-4 [推算] 回表代价：命中 100 × 树高 4 = 400 次页访问，覆盖 0 次；400 是推算，不能和实测 101 同表   (height=4 matched=100 pages=400 scanCount=101)
+
+  34 / 34 条通过
+
+  六段读下来其实只有一句话：
+  索引省的是「扫了多少行」，不是「查得更准」；它按列的原始值排好序，
+  所以列一被加工就失效；主表的叶子放整行，二级索引的叶子只放「索引列 + rowid」，
+  要其他列就得回表 —— 覆盖索引省的就是这一步。
+  最后一条口径别忘：结构是 H2 上数出来的，回表少碰几次页是推算，等 MySQL 账号再验。

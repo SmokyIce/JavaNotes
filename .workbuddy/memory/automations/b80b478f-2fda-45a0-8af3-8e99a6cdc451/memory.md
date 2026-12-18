@@ -573,3 +573,22 @@
   H2 表名大写折叠；「行宽→每页更少」的 `t_wide` 对照没复现出差异已撤；`./run.sh` 会把 javac 两行打进快照 → 快照用直接 java。
 - 注意：编辑 MILESTONES 进展行时 `old_string` 截断了行尾，留下残余片段（已用脚本修回）——
   长表格行做 Edit 必须整行或带唯一行尾锚点。
+
+## 2026-12-18（第三十二次执行 · W09 Day 3 收尾封板，W09 封板）
+- 开工回归：清空重编 w09（9 java / 12 class，major 61）+ day1 四入口 + day2 与旧快照一致；w08 六入口 exit=0；w07 `BoardCheck` 60/60；
+  `01-notes` 未勾项只剩 W09 覆盖索引/回表（今日）+ W08 最后一格（故意）+ W10 起未解锁；`02-code` 只剩 w10 起 `.gitkeep` → **无中断代码**。
+- 推进 W09 Day 3：新建 `day3/BoardCheck.java`（六段 **34 条断言**：S1 扫描数 6 / S2 最左前缀 6 / S3 四种失效 5 /
+  S4 树高与每页条数 6 / S5 叶子存什么 7 / S6 回表与覆盖 4），FAIL 即 `exit=1`；实测 **34/34**、`exit=0`、连跑两遍逐字一致；
+  `day3-result.txt` 94 行（含分段标题）。负向验证：改坏 S1-1 → `33/34`、`exit=1`。
+- 口径：覆盖索引 / 回表两格按「结构已实测、收益待 MySQL」勾上；判据一句话 `SELECT 列 ⊆ 索引叶子给的列（索引列 + rowid）`；
+  对比表 `SELECT *` 100 次回表 / 400 页访问（推算）vs `SELECT uid` 0 / 0（机制）；H2 `scanCount` 不数回表（两个 SELECT 都 101）→ 400 不进实测表。
+- 同步：W09 笔记（🟩 + 七格全勾 + Day 3 整节 4 小节 + 一句话总结 + Q6 + 踩坑 +2 → 9 + 面试 +2 → 24 + 打卡 12-18）、
+  `MySQL.md` 4 → **5 题**、`PROGRESS.md` **9/48**、w09 README（§八 + 目录 + 待办）、`today.md`（12-18 + 下一时间盒 W10 Day 1）、
+  `MILESTONES.md`（进展行 + W09 封板段 + Day 3 段 + 下一时间盒）、项目 `MEMORY.md`、`2026-12-18.md`。
+- 下次起点：**W10 Day 1 = EXPLAIN 十列先对号**（`w10-explain/` 从 `.gitkeep` 建工程，`lib/` 从 w09 拷 h2 一个 jar；
+  先只读试连 MySQL，仍 1045 就继续 H2 口径；列清 type / possible_keys / key / key_len / rows / filtered / Extra 各回答什么，
+  H2 能对上哪些；`ExplainCases` 造 10 条 SQL；顺手决定 `lab/04-slow-sql-explain` 删还是用）。
+- 本次坑（已进 MEMORY）：负向验证第一次仍 34/34 —— classpath 写 Git Bash `/tmp/neg-out`，Windows 版 Java 不认，
+  加载的还是 `out/` 旧 class → `cygpath -w` 转 Windows 路径后立刻 `exit=1`；断言别钉比结论更死的字符串
+  （`b=? AND a=?` 与 `a=? AND b=?` 的 H2 节点文本条件顺序随书写走，索引与扫描数相同）。
+- 提醒：w10-explain 的 `.gitkeep` 仍在，开工先删再建工程；`run.bat` 的短名只解析 day1（要用全名 `day3.BoardCheck`），`run.sh` 支持短名。
