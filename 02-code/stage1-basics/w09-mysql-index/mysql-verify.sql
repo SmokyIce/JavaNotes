@@ -131,6 +131,59 @@ SHOW SESSION STATUS WHERE Variable_name IN
 --  对照 H2 Day 2 D 段的推算：命中 100 行 × 树高 4 层 = 400 次页访问（0 次回表为覆盖）。
 --  MySQL 上 Handler_read_key 的增量就是「回表次数」的实测版本，拿来替换那个推算值。
 
+-- ---------- 10 W10 Day 1：EXPLAIN 十列对号（10 条案例，2026-12-21 追加） ----------
+--  期望值都写在行尾 [待验]；对照 w10-explain/day1-result.txt 的 H2 实测读数。
+--  先看列：id / select_type / table / partitions / type / possible_keys / key /
+--          key_len / ref / rows / filtered / Extra（8.0 是 12 列，老十列没有 partitions/filtered）。
+--  rows 是估算值，要实测另跑 EXPLAIN ANALYZE。
+
+-- C1 全表：cc 只是 ix_abc 第三列，缺 a、b 起点
+EXPLAIN SELECT * FROM t WHERE cc = 7;
+--  [待验] type=ALL, key=NULL, possible_keys=NULL, Extra=Using where
+
+-- C2 主键等值
+EXPLAIN SELECT * FROM t WHERE id = 42;
+--  [待验] type=const, key=PRIMARY, key_len=4, ref=const, rows=1
+
+-- C3 二级索引等值（可空 INT：key_len 应为 4+1=5）
+EXPLAIN SELECT * FROM t WHERE uid = 42;
+--  [待验] type=ref, possible_keys=ix_uid, key=ix_uid, key_len=5, ref=const
+
+-- C4 范围
+EXPLAIN SELECT * FROM t WHERE uid BETWEEN 40 AND 45;
+--  [待验] type=range, key=ix_uid, key_len=5, ref=NULL, rows≈600
+
+-- C5 最左前缀跳列：key_len 只算 a（5），cc 不参与定位
+EXPLAIN SELECT * FROM t WHERE a = 1 AND cc = 1;
+--  [待验] type=ref, key=ix_abc, key_len=5, Extra=Using index condition（或 Using where）
+
+-- C6 函数包列：索引失效
+EXPLAIN SELECT * FROM t WHERE UPPER(code) = '42';
+--  [待验] type=ALL, possible_keys=NULL, key=NULL, Extra=Using where
+
+-- C7 前缀 LIKE：改写成范围（utf8mb4 下 key_len = 20*4+2+1 = 83）
+EXPLAIN SELECT * FROM t WHERE code LIKE '42%';
+--  [待验] type=range, key=ix_code, key_len=83, Extra=Using index condition / Using where
+EXPLAIN SELECT * FROM t WHERE code LIKE '%42';
+--  [待验] type=ALL, key=NULL（对照：左通配没有边界）
+
+-- C8 排序 + LIMIT：看 Extra 有没有 Using filesort
+EXPLAIN SELECT * FROM t ORDER BY uid LIMIT 10;
+--  [待验] type=index, key=ix_uid, rows≈10, Extra 不含 Using filesort
+
+-- C9 低选择性：H2 仍走 IX_STAT；MySQL 可能放弃索引
+EXPLAIN SELECT * FROM t WHERE stat = 1;
+--  [待验] 两种可能：type=ref/key=ix_stat，或 type=ALL/key=NULL 且 possible_keys=ix_stat
+
+-- C10 覆盖索引：Extra 有没有 Using index
+EXPLAIN SELECT uid FROM t WHERE uid = 42;
+--  [待验] type=ref, key=ix_uid, Extra=Using index
+EXPLAIN SELECT * FROM t WHERE uid = 42;
+--  [待验] 对照：Extra 不含 Using index（要回表取其余列）
+
+-- C3 的实测版本（8.0.18+）：rows 估算 vs actual rows
+EXPLAIN ANALYZE SELECT * FROM t WHERE uid = 42;
+
 -- ============================================================
 --  收尾
 -- ============================================================

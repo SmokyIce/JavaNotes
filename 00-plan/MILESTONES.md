@@ -136,6 +136,7 @@ W01 原来的 7 天任务里，有性价比高低之分。重新排序如下：
 > | 2026-12-11 | **W09 Day 1 · 索引到底省了什么**（`w09-mysql-index/` 从 `.gitkeep` 建工程；`lib/` 只有 1 个 jar `h2-2.2.224`，**本周不起 Spring**） | 环境：本机装了 MySQL 8.0（3306 在听）但 root 密码未知（空密码 + 7 个常见密码全 `1045`），改用 H2 2.2.224 的 `EXPLAIN ANALYZE` 取 `scanCount`，结论一律标「H2 上实测」，MySQL 版脚本另存 `mysql-verify.sql`。`day1/IndexCost`（A~F：**A 等值** 无索引 100001 → 有索引 101（命中 100），**扫描数 = 命中数 + 1**，那个 +1 是区间末尾探测；**B 范围** `BETWEEN 40 AND 45` 扫 601（6 段连成一段，代价跟区间宽度成正比，跟命中行数无关）；**C 排序** `ORDER BY uid LIMIT 10` 扫 10 且计划多一行 `index sorted`（免排序），无索引则 100001；**D 低选择性** `stat=1` 扫 33335（只缩到三分之一，索引用了但救不了）；**E 优化器挑** `stat=1 AND uid=5` 选 `IX_UID` 扫 101；**F 覆盖索引** `SELECT *` 与 `SELECT uid` 读数完全一样 → **H2 量不出回表，不硬下结论**）+ `day1/IndexFail`（四种失效各配对照：`UPPER(code)` 100001 → `code='42'` 2；`uid+1=43` 100001 → `uid=42` 101；**`code=42` 隐式转换** 100001 → `code='42'` 2（不报错、结果对，只是慢）；`LIKE '%42'` 100001 → `LIKE '42%'` 1113（被改写成范围 `>= '42' AND < '43'`，命中 1111，基本 1:1）；外加混合 `uid BETWEEN 1 AND 5 AND UPPER(code)='3'` 走 `IX_UID` 扫 501 命中 1 → **「只走了一部分」不是「没走」**）+ `day1/LeftPrefix`（`(a,b,cc)` 七种 WHERE 扫描数 **2 / 101 / 1001** 三档；**跳过 b 只写 a 和 cc 扫描数 1001，与「只用 a」相同**（cc 没参与定位，但命中从 1000 掉到 10，说明在过滤）；`b=?` / `cc=?` 全表扫 100001；**`b=? AND a=?` 与 `a=? AND b=?` 同一条计划** —— WHERE 书写顺序无关）+ `day1/PlanDump`（15 条原始计划）+ `support/{Db,Plan}`；`day1-result.txt`（**133 行，连跑两遍 `diff` 零差异**）+ `day1-h2-explain.txt`（241 行）；笔记 W09 Day 1 整节（9 小节）+ 勾「联合索引」「最左匹配」两格（覆盖索引 / 回表故意不勾，量不出来）+ 踩坑 4 条 + 面试 13 条 + 参考要点 Q1~Q3 + 打卡 12-11；`MySQL.md` 0 → **2 题**（Q1 索引到底省了什么 / Q2 最左前缀怎么算） |
 > | 2026-12-17 | **W09 Day 2 · 索引怎么存的（B+Tree / 聚簇索引 / 二级索引 / 回表）**（无新增依赖，`lib/` 仍只有 `h2-2.2.224.jar`） | 新增 `support/MvTree`（直接读 H2 的 `MVMap.getRootPage()`，从根页往下逐页数树高 / 叶子 / 每页条数，把最左叶子的 key/value 打出来）+ `day2/IndexShape`（A~D 四段）+ `Db.table` 自定义表头重载；`day2-result.txt`（72 行，连跑两遍逐字一致）。**A [推算]**：InnoDB 假设下扇出 16384/14=1170、每叶 131 行(100B)/15 行(1KB) → 2 层 15.3 万/1.76 万、3 层 1.79 亿/2053 万、4 层 2098 亿/240.2 亿（标 [推算]，不与实测同表）。**B 实测树高**：1 千→2 层 / 1 万→3 层 / 10 万→4 层 / 30 万仍 4 层（nodes 173→519、leaves 4166→12499），每页只装 **24~40 条**（30 万到 48）、非叶扇出 25 上下，`leafEntries=size`（整行只在叶子）→ **层数由一页装多少决定，H2 10 万行就 4 层**，与推算 1170 差两个数量级不能同表比。**C 叶子存什么**：主表 `T_DATA` key=`Long=1`（主键值，`mainIndexColumn=0`）、value=整行 `[1,1,1,'1',1,0,0]`；`t_int` 主键写 1000000/1000007/1000014 → key 就是这三个值（不是自增 rowid）；VARCHAR 主键 `t_str` → 主表 key 退回 rowid 1、主键另占一棵 B 树 `PRIMARY_KEY_4C`；`IX_UID` key=`rowid=1000 {uid=0}`、`IX_ABC` key=`rowid=100000 {a=0,b=0,cc=0}`，value 均 NULL。**D 回表**：`dataMap.get(1000L)` 取回整行 = 回表；`uid=42` 命中 100 行、索引扫 101 行（Day 1 实测），按树高 4 摊 100×4=**400 次页访问、覆盖 0 次（[推算]）**；H2 `scanCount` 不数回表 → 400 不能与实测 101 同表。踩坑 3 条（非叶页 key 数比孩子数少 1 → 69120 vs 100000 对账；H2 表名折叠大写；「行宽→每页更少」对照不成立撤掉）；`mysql-verify.sql` 加第 9 段（回表 Handler 对比） |
 > | 2026-12-18 | **W09 Day 3 · 收尾封板（覆盖索引 / 回表收口 + 34 条断言）**，W09 封板 | `day3/BoardCheck` 六段 **34 条断言**（任一条不成立即 `exit=1`；**实测 34/34**、`exit=0`、连跑两遍逐字一致：S1 扫描数 6（100001 → 101、扫描 = 命中 + 1；范围 601/600；排序 10 + `index sorted`；低选择性 33335；优化器选 `IX_UID`）/ S2 最左前缀 6（2 / 101 / 1001；跳 b 扫 1001 命中 10；起点缺失 100001；倒着写同样 101）/ S3 四种失效 5（函数·运算·隐式转换·左通配全 100001 各配对照；混合 501 命中 1）/ S4 树高与每页条数 6（2 / 3 / 4 / 4 层、每页 24~40 条、扇出 25 上下、[推算] 1170 vs 实测 25）/ S5 叶子存什么 7（主表 key=主键值 + 整行 7 列；`t_int` 1000000/1000007/1000014；VARCHAR 主键退回 rowid + 主键另占树；`IX_UID` / `IX_ABC` 的 key 与 NULL）/ S6 回表与覆盖 4（`dataMap.get(1000L)` 取回整行、覆盖判据 `SELECT uid` true / `SELECT *` false、两个 SELECT 都 101、[推算] 100×4=400 ≠ 实测 101））+ `day3-result.txt`（94 行）；**负向验证**：改坏 S1-1 期望 → `33/34`、`exit=1`（第一次因 Windows 版 Java 不认 Git Bash 的 `/tmp` classpath 仍 34/34，换 `cygpath -w` 后复现失败）；覆盖索引 / 回表两格按「结构已实测、收益待 MySQL」口径勾上（判据：SELECT 列 ⊆ 索引叶子给的列 = 索引列 + rowid；400 vs 0 标「推算 / 机制」不与实测 101 同表）；`MySQL.md` 4 → **5 题**（Q5 覆盖索引与回表口径）；笔记 W09（Day 3 整节 4 小节 + 一句话总结 + 参考要点 Q6 + 踩坑 +2 → 9 条 + 面试 +2 → 24 条 + 打卡 12-18 + 状态 🟩 + 七格全勾）；`PROGRESS.md` **9/48**；README（§八 Day 3 + 负向验证 + 待办）、`today.md`、`MILESTONES.md` |
+> | 2026-12-21 | **W10 Day 1 · EXPLAIN 十列先对号**（`w10-explain/` 从 `.gitkeep` 建工程；`lib/` 只有 1 个 jar `h2-2.2.224`，从 w09 拷；`support/{Db,Plan}` 同拷、包名改 w10） | 环境：本机 MySQL 8.0 仍只读试连失败（空密码 + `root`/`123456`/`mysql`/`1234` 全 `1045`，没重置），今天读数一律 **H2 2.2.224 实测**，MySQL 栏全标 **[待验]**。`day1/ExplainCases` 三段：**A 列对号**（老十列 + 8.0 新增 `partitions`/`filtered` 共 12 列，逐列「回答什么问题 / H2 对应读数 / 口径」；H2 只能接住三样：访问路径对 `type`/`key`、`scanCount` 对 `rows` 量级、`index sorted` 对 `Extra` 免排序；`rows` 是估算 ≠ `scanCount` 实测）；**B 10 条案例 C1~C10**：全表 `cc=7` 100001/1000、主键 `id=42` **`PRIMARY_KEY_5` 扫 2 命中 1**、二级等值 `uid=42` 101/100、范围 601/600、跳列 `a=1 AND cc=1` 1001/10、函数包列 100001/1、前缀 LIKE 1113/1111、排序 10/10 + `index sorted`、低选择性 `stat=1` 33335/33334、覆盖 `SELECT uid` 101/100（与 W09 Day 1 的 101/601/1001/1113/33335 全部复现）；每条给「MySQL 该看哪一列 + `[待验]` 预期」；**C 只能等 MySQL 的清单** 6 条；`day1-result.txt`（**112 行**，连跑两遍逐字一致）；`mysql-verify.sql` 追加**第 10 段**（10 条 EXPLAIN 案例 + 预期）；**删掉 `lab/04-slow-sql-explain`** 空目录（W10 工程已覆盖其用途，同步 `lab/README.md` 与 `项目五大难题.md` 引用）；笔记 W10（Day 1 整节 6 小节 + 勾 `type`/`key`/`rows`/`possible_keys`/`Extra` 五格 + 踩坑 4 条 + 面试 12 条 + 参考要点 Q1~Q3 + 打卡 12-21）；`MySQL.md` 5 → **6 题**（Q6 EXPLAIN 怎么读）；`today.md`、`MILESTONES.md` |
 >
 > **W02 已封板（2026-11-03）**，六天全部完成。**W03 已封板（2026-11-11）**，四天全部完成。
 > **W04 已封板（2026-11-19）**，两天全部完成 —— 五个知识点全勾。
@@ -211,6 +212,7 @@ W01 原来的 7 天任务里，有性价比高低之分。重新排序如下：
 > ✅ **2026-12-10 封板**：四周四个工程都在 `02-code/stage1-basics/w05…w08`；
 > 上面那三个 `lab/` 目录全程都是空的（当初规划的草稿，实际实验直接按周建工程了），
 > 留作后续 M3 的 `04-slow-sql-explain` 一起处理 —— **要么删、要么真用起来，别一直挂着**。
+> （2026-12-21：`04-slow-sql-explain` 空目录已删，W10 实验建在 `w10-explain/`；其余 6 个空目录待定。）
 > 验收结果：W05 23 条 / W06 43 条 / W07 60 条 / W08 20 条断言，
 > 各自在换 Spring 小版本时能自动报警；题库 35 题，每题都写了「实测读数 + 项目讲稿」。
 
@@ -672,11 +674,31 @@ S4 树高与每页条数 6 / S5 叶子存什么 7 / S6 回表与覆盖 4），�
 **SELECT 要的列 ⊆ 索引叶子给的列（索引列 + rowid）**；对比表 400 vs 0 标「推算 / 机制」，
 不与实测 101 同表。`MySQL.md` 4 → **5 题**（Q5）；`PROGRESS.md` **9/48**；笔记 W09 🟩 + 一句话总结 + 参考要点 Q6。
 
-下一个时间盒（60 分钟）：**W10 Day 1 · EXPLAIN 十列先对号（`w10-explain/` 从 `.gitkeep` 建工程）** ——
-① 开工先只读试连 MySQL（仍 `1045` 就继续 H2 口径，不动本机库）；
-② 把 MySQL `EXPLAIN` 的每一列（`type` / `possible_keys` / `key` / `key_len` / `rows` / `Extra` 等）回答什么问题列清楚，
-标出哪些 H2 能对上（访问路径 / `scanCount` / `index sorted`）、哪些只能等 MySQL（`possible_keys` / `key_len` / `filtered`）；
-③ 写 `ExplainCases`：造 10 条代表性的 SQL（全表 / 等值 / 范围 / 跳列 / 函数 / LIKE / 排序 / 低选择性 / 覆盖 …），
-每条给 H2 计划读数 + 「MySQL 这行该看哪一列」；
-④ 同步 W10 笔记、`today.md`、`MILESTONES.md`；顺手决定 `lab/04-slow-sql-explain` 是删还是用。
+**W10 Day 1 已完成（2026-12-21）· EXPLAIN 十列先对号**：`w10-explain/` 从 `.gitkeep` 建工程，
+`lib/` 只有 1 个 jar（`h2-2.2.224`，从 w09 拷）；`support/{Db,Plan}` 同拷、包名改 w10；本周仍不起 Spring。
+开工只读试连 MySQL 仍 `1045`（空密码 + `root`/`123456`/`mysql`/`1234`），**没去重置它** ——
+今天所有读数都是 **H2 2.2.224 实测**，MySQL 栏全部标 **[待验]**。
+
+`day1/ExplainCases` 三段：**A 列对号**（老十列 + 8.0 新增 `partitions`/`filtered` 共 12 列，逐列「回答什么 / H2 对什么 / 口径」）；
+**B 10 条案例**（每条给 H2 读数 + MySQL 该看哪列 + 预期）；**C 只能等 MySQL 的清单** 6 条。
+`day1-result.txt`（**112 行**，连跑两遍逐字一致）；`mysql-verify.sql` 追加第 10 段（10 条 EXPLAIN 案例）。
+
+三条核心结论：① **`rows` 是估算，`scanCount` 是实测** —— 两者只能比量级、不能同表；
+MySQL 要看实测得用 `EXPLAIN ANALYZE`（8.0.18+）或 Handler 计数。② **H2 只能接住三样**：
+访问路径（对 `type`/`key`）、`scanCount`（对 `rows` 量级）、`index sorted`（对 `Extra` 的免排序）；
+`possible_keys` / `key_len` / `ref` / `filtered` / `Extra` 全套 / 优化器放弃索引 / `rows` 估算值 —— 全在清单里等 MySQL。
+③ **10 条案例的 H2 读数与 W09 Day 1 全对上**（101 / 601 / 1001 / 1113 / 33335）：全表 `cc=7` 100001/1000；
+主键 `id=42` **`PRIMARY_KEY_5` 扫 2 命中 1**（「扫描 = 命中 + 1」在主键上也成立）；跳列 `a=1 AND cc=1` 扫 1001 命中 10；
+前缀 LIKE 1113/1111；排序 10 + `index sorted`；低选择性 33335/33334；覆盖 `SELECT uid` 101/100。
+
+决定：**删掉 `lab/04-slow-sql-explain`** 空目录（W10 的 `w10-explain/` 就是它的用途），
+同步了 `lab/README.md` 和 `项目五大难题.md` 的引用；`MySQL.md` 5 → **6 题**（Q6 EXPLAIN 怎么读）。
+
+下一个时间盒（60 分钟）：**W10 Day 2 · 自己制造慢 SQL + 建索引前后对比** ——
+① 开工回归 w10（重编 + `ExplainCases`）+ w09 + w08 + w07 `BoardCheck`；
+② 造 3~4 条「慢形状」SQL（大范围 / 低选择性 / 函数包列 / 深分页或左通配），先量无索引读数 →
+建对应索引 → 再量一次，每条给「改了什么索引、哪个数变了」；只认 `scanCount` 与命中数，不认毫秒；
+③ 产出 `day2/SlowSql`（before/after 对照）+ `day2-result.txt`，每组标 MySQL 该看的列；
+④ 同步 W10 笔记 Day 2（勾「自己制造慢 SQL」「建索引前后对比」两格）+ `mysql-verify.sql` 第 11 段 +
+`MySQL.md` 再 +1 + `today.md` / `MILESTONES.md`；Day 3 写 `BoardCheck` 封板 W10。
 时间盒见 `00-plan/today.md`。

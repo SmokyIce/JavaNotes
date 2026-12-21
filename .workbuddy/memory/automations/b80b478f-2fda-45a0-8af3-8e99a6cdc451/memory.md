@@ -592,3 +592,21 @@
   加载的还是 `out/` 旧 class → `cygpath -w` 转 Windows 路径后立刻 `exit=1`；断言别钉比结论更死的字符串
   （`b=? AND a=?` 与 `a=? AND b=?` 的 H2 节点文本条件顺序随书写走，索引与扫描数相同）。
 - 提醒：w10-explain 的 `.gitkeep` 仍在，开工先删再建工程；`run.bat` 的短名只解析 day1（要用全名 `day3.BoardCheck`），`run.sh` 支持短名。
+
+## 2026-12-21（第三十三次执行 · W10 Day 1 EXPLAIN 十列先对号）
+- 开工回归：w09 清空重编（9 java / 12 class，major 61）+ 六入口 exit=0（PlanDump/IndexShape/BoardCheck 与快照一致）；
+  w08 六入口 exit=0（47/38/56/45/41/172 行）；w07 BoardCheck 60/60；无中断代码。12-18 → 12-21 隔周末，不补课。
+- 只读试连 MySQL 仍 1045（空密码 + root/123456/mysql/1234），没重置 → 继续 H2 2.2.224 口径。
+- 推进 W10 Day 1：w10-explain/ 从 .gitkeep 建工程（lib/ 只拷 h2；support/{Db,Plan} 从 w09 拷、包名改 w10）。
+  day1/ExplainCases 三段：A 12 列对号（老十列 + partitions/filtered；H2 只接住路径/scanCount/index sorted）；
+  B 10 条案例 C1~C10；C 只能等 MySQL 清单 6 条。day1-result.txt 112 行，连跑两遍逐字一致。
+  mysql-verify.sql 追加第 10 段（10 条 EXPLAIN 案例 + [待验] 预期）。
+- 十条 H2 读数：cc=7 100001/1000；id=42 PRIMARY_KEY_5 2/1；uid=42 101/100；范围 601/600；跳列 1001/10；
+  UPPER(code) 100001/1；LIKE '42%' 1113/1111；ORDER BY uid LIMIT 10 10/10 + index sorted；
+  stat=1 33335/33334；SELECT uid 101/100（与 W09 Day 1 的 101/601/1001/1113/33335 全复现）。
+- 决定：删掉 lab/04-slow-sql-explain（空目录），同步 lab/README.md、项目五大难题.md、w09 README 待办。
+- 同步：W10 笔记（🟨 + 勾 type/key/rows/possible_keys/Extra 五格 + Day 1 整节 6 小节 + 踩坑 4 + 面试 12 + Q1~Q3 + 打卡）、
+  MySQL.md 5 → 6、w10 README、today.md（12-21 + 下一时间盒 W10 Day 2）、MILESTONES（进展行 + Day 1 段 + 下一时间盒）、MEMORY.md。
+- 下次起点：W10 Day 2 = 自己制造慢 SQL + 建索引前后对比（day2/SlowSql before/after；勾余两格；mysql-verify 第 11 段；MySQL.md +1；Day 3 BoardCheck 封板 W10）。
+- 本次坑：主键等值 scanCount 是 2 不是 1（命中 1 + 探测 1）；PRIMARY_KEY_5 是 H2 自动索引名，不进断言；
+  「EXPLAIN 十列」已过时，8.0 是 12 列。

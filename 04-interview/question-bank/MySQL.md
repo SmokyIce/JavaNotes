@@ -6,6 +6,7 @@
 > W09 Day 1 补 Q1 / Q2（索引到底省了什么 / 最左前缀怎么算）。
 > W09 Day 2 补 Q3 / Q4（为什么是 B+Tree、三层装多少 / 聚簇、二级索引、回表、覆盖索引）。
 > W09 Day 3 补 Q5（覆盖索引与回表的收益口径：结构实测、收益推算，怎么在 MySQL 上验）。
+> W10 Day 1 补 Q6（EXPLAIN 各列怎么读：哪些是估算、哪些只能等 MySQL）。
 > 「项目案例」是按常见场景写的**讲稿模板**，细节和数字换成自己项目里的真实版本再背。
 >
 > ⚠️ 本周读数是在 **H2 2.2.224** 上取的（本机 MySQL 装了但 root 密码未知），
@@ -264,5 +265,61 @@ SELECT *   WHERE uid = 42  -> 还要 id/stat/code/a/b/cc，叶子里没有 -> �
 > 我把索引扩成 `(shop_id, create_time, status, amount)`，`EXPLAIN` 的 `Extra` 出现 `Using index`，回表没了。
 > 但同时索引变宽，写入也慢了，所以只在这组固定列表查询上做，别的查询没跟着扩。
 > **这里能讲出来的点不是「加了覆盖索引」，是「先看 SELECT 了哪些列，再决定索引带不带它们，也接受它变慢的写」。**
+
+---
+
+### 6. EXPLAIN 的输出怎么读？哪几列是估算、哪几列能当证据？
+
+**我的回答（自己的话）：**
+
+先纠正一个常见说法：常说的「十列」是 MySQL 5.7 之前的老格式；8.0 的 `EXPLAIN` 实际是 **12 列** —— 多了 `partitions` 和 `filtered`。
+
+我按「回答什么问题」分成四组记：
+
+| 组 | 列 | 回答什么 |
+| :--- | :--- | :--- |
+| 访问路径 | `type`、`key` | 怎么找的（`const/ref/range/index/ALL`）、实际用了哪条索引 |
+| 候选与代价 | `possible_keys`、`key_len`、`ref` | 哪些索引是候选、用了索引多少字节（能推联合索引吃到第几列）、拿谁做等值比较 |
+| 估算 | `rows`、`filtered` | 预计扫多少行、过滤后剩百分之几 |
+| 附加动作 | `Extra` | `Using index`（覆盖）/ `Using index condition` / `Using where` / `Using filesort` / `Using temporary` |
+
+还有 `id` / `select_type` / `table` / `partitions`（5.7+）标识查询块与分区。
+
+**三条必须讲清的边界：**
+
+1. **`rows` 是估算，不是实测。** 它是统计信息算出来的；同一份数据换台机器/换个统计信息就可能变。
+   要看实测得用 `EXPLAIN ANALYZE`（8.0.18+）或 Handler 计数（`Handler_read_next + Handler_read_rnd_next`）。
+2. **`possible_keys` 只是候选，`key` 才是结果。** 两个都为 `NULL` 才是真没有能用的索引；
+   `possible_keys` 有值而 `key=NULL` 是「有候选、优化器没用」（成本决策）。
+3. **`key_len` 能反推联合索引用到了第几列**：可空 `INT` 是 4+1=5 字节，`VARCHAR(20)` utf8mb4 是 20×4+2+1=83。
+   例如 `(a,b,cc)` 上 `WHERE a=? AND cc=?` 只算 `a` 的 5 字节 → 跳过的 `b` 没参与定位，`cc` 最多只能事后过滤。
+
+**这一周在 H2 上的实测（口径要说清）**：本机 MySQL 仍 `1045` 连不上，所以 H2 上只做了「对号」——
+10 条案例（全表 / 主键等值 / 二级等值 / 范围 / 跳列 / 函数包列 / 前缀 LIKE / 排序 LIMIT / 低选择性 / 覆盖），
+H2 能对上的是三样：**访问路径**（`tableScan` / `IX_XXX` / `direct lookup`）、**`scanCount`**（对 `rows` 的量级；100001 / 101 / 601 / 1001 / 1113 / 33335 与 W09 完全一致）、**`index sorted`**（对应 `Extra` 没有 `Using filesort`）。
+`possible_keys`、`key_len`、`ref`、`filtered`、`Extra` 全套、优化器会不会放弃索引、`rows` 的估算值 —— 这六样在 H2 上对不上，全部标 **[待验]**，等 `mysql-verify.sql` 第 10 段实测。
+
+**追问预判：**
+
+- **「`type` 从好到坏排一下？」** `system > const > eq_ref > ref > range > index > ALL`。
+  `index` 是全索引扫描（扫整棵树），`ALL` 是全表扫描 —— 都不算好；`const` 是主键/唯一索引等值最多一行。
+- **「`type=ref` 也走了索引，为什么还慢？」** 看 `rows` / `filtered` 与回表：低选择性（如 `stat=1` 命中三分之一）
+  或命中行数太多，回表次数跟着涨。索引只回答「扫多少行」的一部分问题。
+- **「`Using index` 和 `Using index condition` 什么区别？」** 前者是覆盖索引（不用回表），
+  后者是索引下推（在存储引擎层先用索引列过滤，减少回表），不是覆盖。
+- **「`Using filesort` 和 `Using temporary` 怕哪个？」** 两个都要留意：`filesort` 说明排序没吃到索引顺序
+  （`ORDER BY ... LIMIT` 有索引时 `Extra` 不该出现它）；`temporary` 说明用了临时表（常见于 `GROUP BY` / `DISTINCT`）。
+- **「`EXPLAIN` 和 `EXPLAIN ANALYZE` 的区别？」** 前者只给估算计划、不执行；后者会真执行并给出实际行数与耗时（8.0.18+），
+  但注意 `ANALYZE` 会真的跑语句，写操作别乱用。
+- **「能把 H2 的 `scanCount` 当 MySQL 的 `rows` 用吗？」** 不能：一个实测、一个估算；且 H2 不数回表。
+
+**项目里的实际案例：**
+
+> 讲稿模板：线上慢 SQL（比如按 `shop_id` 查订单列表），先 `EXPLAIN`：
+> `type=ALL`、`key=NULL` 说明没走索引 —— 常见原因是条件列被函数包住（`UPPER(code)='x'`）或隐式类型转换（varchar 列传数字）；
+> 如果 `type=ref` 但 `rows` 很大、`Extra` 有 `Using index condition`，就看联合索引的 `key_len` 是不是只吃到第一列（最左前缀跳列）；
+> 如果 `Extra` 出现 `Using filesort`，说明 `ORDER BY` 没吃到索引顺序。
+> 改完之后再 `EXPLAIN` 对比 `type`、`key_len`、`rows` 和 `Extra`（`Using index` / 没有 `filesort`），把前后两行贴出来讲。
+> **能讲出来的点不是「我会看 EXPLAIN」，而是「我能说出每一列回答什么问题、哪一列只是估算、下一步该改哪里」。**
 
 ---

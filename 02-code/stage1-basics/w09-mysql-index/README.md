@@ -299,5 +299,6 @@ IX_UID 最左叶子 -> key = rowid=1000 {uid=0} -> dataMap.get(1000L) -> 整行[
       覆盖索引（`Extra: Using index`）、低选择性时优化器会不会放弃索引（`type: ALL`）、
       `key_len` 能不能证明「跳过的列没参与定位」、以及回表的真实页访问（`Handler_read_rnd_next` 增量）。
 - [ ] 把 `mysql-result.txt` 跟 `day1-result.txt` / `day2-result.txt` / `day3-result.txt` 逐行对照，差异写进 W09 笔记「待验点」。
-- [ ] `02-code/lab/` 下 7 个规划目录至今是空的（M2 封板时记过一次）。
-      `04-slow-sql-explain` 下周（W10 EXPLAIN）正好用得上 —— 要么真用起来，要么删掉，别一直挂着。
+- [x] `02-code/lab/` 下 7 个规划目录至今是空的（M2 封板时记过一次）。
+      2026-12-21 决定：删掉 `04-slow-sql-explain`（W10 的 `w10-explain/` 就是它的用途，不再重复占位）；
+      其余 6 个同批空目录后续再定。`mysql-verify.sql` 已追加第 10 段（W10 的 10 条 EXPLAIN 案例）。
