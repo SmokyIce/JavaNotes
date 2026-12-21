@@ -610,3 +610,17 @@
 - 下次起点：W10 Day 2 = 自己制造慢 SQL + 建索引前后对比（day2/SlowSql before/after；勾余两格；mysql-verify 第 11 段；MySQL.md +1；Day 3 BoardCheck 封板 W10）。
 - 本次坑：主键等值 scanCount 是 2 不是 1（命中 1 + 探测 1）；PRIMARY_KEY_5 是 H2 自动索引名，不进断言；
   「EXPLAIN 十列」已过时，8.0 是 12 列。
+
+## 2026-12-21（第三十四次执行 · 同一天第二个时间盒 · W10 Day 2 自己制造慢 SQL + 建索引前后对比）
+- 开工回归：w10 清空重编（4 java / 6 class，major 61）+ `ExplainCases` 与 `day1-result.txt` 一致；w09 三入口、w08 六入口、
+  w07 `BoardCheck` 60/60 全 exit=0；无中断代码、无新遗留（01-notes 未勾项只剩 W10 后两格 = 今天的任务）。同一天第二次执行，不涉及补课。
+- 推进 W10 Day 2：新建 `day2/SlowSql`（+内部类 `Step`）：四条慢形状各一个独立内存库 `w10slow1..4`，从只有主键起步。
+  S1 大范围 `uid > 10` 100001→`ix_uid` 99001→`uid >= 11` 98901→缩窄 901；S2 `stat=1` 100001→`ix_stat` 33335，配 `uid=42` 走 `ix_uid` 101/33；
+  S3 `UPPER(code)='42'` 100001→`ix_code` 仍 100001→改写 2/1；H2 无函数索引（语法报错），生成列 `code_u` + 索引必须改查 `code_u` 2/1；
+  S4 `OFFSET 90000` 100001→`ix_uid` 90010 + index sorted（OFFSET 0/10k/50k/90k → 10/10010/50010/90010）；游标 `uid >= 900` 10/10；`> 900` 110。
+  `day2-result.txt` 128 行连跑两遍一致；`mysql-verify.sql` 第 11 段（独立表 `slow_t` + MySQL 8 函数索引待验）；
+  笔记 W10 七格全勾 + Day 2 整节 7 小节 + 踩坑 9 + 面试 16 + Q4 + 打卡第二行；`MySQL.md` 7 题；`today.md`、`MILESTONES.md`、README 同步。
+- 下次起点：**W10 Day 3 收尾封板**（`day3/BoardCheck`：列对号 + 10 条案例 + 四条慢形状 before/after + 边界现象；负向验证用 `cygpath`；
+  笔记 🟩；`PROGRESS.md` 10/48；开 W11 MySQL 事务与锁，账号仍 1045）。
+- 本次坑：`ORDER BY uid, id` 让 `index sorted` 消失（排序键必须与索引列一致）；`> 10` 比 `>= 11` 多扫 100（边界整组）；
+  OFFSET 扫描数 = OFFSET + LIMIT 无 +1；H2 表达式索引语法报错、生成列不自动匹配。

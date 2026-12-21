@@ -184,6 +184,151 @@ EXPLAIN SELECT * FROM t WHERE uid = 42;
 -- C3 的实测版本（8.0.18+）：rows 估算 vs actual rows
 EXPLAIN ANALYZE SELECT * FROM t WHERE uid = 42;
 
+-- ---------- 11 W10 Day 2：自己制造慢 SQL + 建索引前后对比（2026-12-21 追加） ----------
+--  对照 w10-explain/day2-result.txt 的 H2 读数（只有 scanCount / matched，没有 MySQL 的列）。
+--  为了底座干净，另建一张 slow_t（结构、数据同 t，id 1..100000 显式写入），
+--  先测完四条「无索引」的 before，再按顺序建索引测 after。
+--  每段都注明「此时表上有哪些索引」—— 索引一多，possible_keys 会全列出来、key 选谁看成本。
+
+CREATE TABLE slow_t (
+  id    INT PRIMARY KEY,
+  uid   INT,
+  stat  INT,
+  code  VARCHAR(20),
+  a     INT,
+  b     INT,
+  cc    INT
+) ENGINE = InnoDB;
+
+INSERT INTO slow_t (id, uid, stat, code, a, b, cc)
+WITH RECURSIVE seq (n) AS (
+  SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 100000
+)
+SELECT n, n % 1000, n % 3, CAST(n AS CHAR), n % 100, (n DIV 100) % 10, (n DIV 1000) % 100
+FROM seq;
+
+ANALYZE TABLE slow_t;
+
+-- ===== before：slow_t 只有主键 =====
+
+-- S1 before 大范围 uid > 10（H2：100001 / 命中 98900）
+EXPLAIN SELECT * FROM slow_t WHERE uid > 10;
+--  [待验] H2 对应 T.tableScan；MySQL 预期 type=ALL、key=NULL、possible_keys=NULL
+FLUSH STATUS;
+EXPLAIN ANALYZE SELECT * FROM slow_t WHERE uid > 10;
+SHOW SESSION STATUS WHERE Variable_name IN
+  ('Handler_read_key','Handler_read_next','Handler_read_rnd_next');
+
+-- S2 before 低选择性 stat = 1（H2：100001 / 33334）
+EXPLAIN SELECT * FROM slow_t WHERE stat = 1;
+--  [待验] type=ALL、key=NULL、rows 估算≈33333
+FLUSH STATUS;
+EXPLAIN ANALYZE SELECT * FROM slow_t WHERE stat = 1;
+SHOW SESSION STATUS WHERE Variable_name IN
+  ('Handler_read_key','Handler_read_next','Handler_read_rnd_next');
+
+-- S2 before 组合 stat = 1 AND uid = 42（H2：100001 / 33）
+EXPLAIN SELECT * FROM slow_t WHERE stat = 1 AND uid = 42;
+--  [待验] type=ALL、key=NULL
+
+-- S3 before 函数包列 UPPER(code) = '42'（H2：100001 / 1）
+EXPLAIN SELECT * FROM slow_t WHERE UPPER(code) = '42';
+--  [待验] type=ALL、possible_keys=NULL、key=NULL、Extra=Using where
+FLUSH STATUS;
+EXPLAIN ANALYZE SELECT * FROM slow_t WHERE UPPER(code) = '42';
+SHOW SESSION STATUS WHERE Variable_name IN
+  ('Handler_read_key','Handler_read_next','Handler_read_rnd_next');
+
+-- S4 before 深分页 ORDER BY uid ... OFFSET 90000（H2：100001 / 10）
+EXPLAIN SELECT * FROM slow_t ORDER BY uid LIMIT 10 OFFSET 90000;
+--  [待验] type=ALL、Extra=Using filesort
+FLUSH STATUS;
+EXPLAIN ANALYZE SELECT * FROM slow_t ORDER BY uid LIMIT 10 OFFSET 90000;
+SHOW SESSION STATUS WHERE Variable_name IN
+  ('Handler_read_key','Handler_read_next','Handler_read_rnd_next');
+
+-- ===== 建 ix_slow_uid（此时表上索引：PRIMARY, ix_slow_uid） =====
+CREATE INDEX ix_slow_uid ON slow_t (uid);
+ANALYZE TABLE slow_t;
+
+-- S1 after：uid > 10 与 uid >= 11（H2：99001 vs 98901，差 100 = 边界值 uid=10 那一组）
+EXPLAIN SELECT * FROM slow_t WHERE uid > 10;
+--  [待验] type=range、key=ix_slow_uid 或 NULL（范围占 98.9%，优化器可能回全表）、possible_keys=ix_slow_uid
+EXPLAIN SELECT * FROM slow_t WHERE uid >= 11;
+--  [待验] 同为 range；对比 rows 估算与两条的 Handler 增量，看 MySQL 是否也有「边界整组」的现象
+EXPLAIN SELECT * FROM slow_t WHERE uid > 990;
+EXPLAIN SELECT * FROM slow_t WHERE uid >= 991;
+--  [待验] 缩窄后 rows≈900；与 H2 的 1001 / 901 对照
+
+-- S4 after：深分页用上 ix_slow_uid（H2：90010 / 10 + index sorted）
+EXPLAIN SELECT * FROM slow_t ORDER BY uid LIMIT 10 OFFSET 90000;
+--  [待验] type=index、key=ix_slow_uid、Extra 不含 Using filesort
+FLUSH STATUS;
+EXPLAIN ANALYZE SELECT * FROM slow_t ORDER BY uid LIMIT 10 OFFSET 90000;
+SHOW SESSION STATUS WHERE Variable_name IN
+  ('Handler_read_key','Handler_read_next','Handler_read_rnd_next');
+
+EXPLAIN SELECT * FROM slow_t ORDER BY uid LIMIT 10 OFFSET 0;
+EXPLAIN SELECT * FROM slow_t ORDER BY uid LIMIT 10 OFFSET 10000;
+EXPLAIN SELECT * FROM slow_t ORDER BY uid LIMIT 10 OFFSET 50000;
+--  [待验] 看 Handler_read_next 增量是否随 OFFSET 线性涨（H2：10 / 10010 / 50010 / 90010）
+
+-- S4 对症：游标写法（H2：>= 900 扫 10；> 900 扫 110）
+EXPLAIN SELECT * FROM slow_t WHERE uid >= 900 ORDER BY uid LIMIT 10;
+--  [待验] type=range、key=ix_slow_uid
+FLUSH STATUS;
+EXPLAIN ANALYZE SELECT * FROM slow_t WHERE uid >= 900 ORDER BY uid LIMIT 10;
+SHOW SESSION STATUS WHERE Variable_name IN
+  ('Handler_read_key','Handler_read_next','Handler_read_rnd_next');
+
+EXPLAIN SELECT * FROM slow_t WHERE uid > 900 ORDER BY uid LIMIT 10;
+--  [待验] 与 >= 900 对比实际扫描，看 MySQL 是否也为边界组多扫一遍
+
+-- S2 组合条件（只有 ix_slow_uid 时）：H2 选 IX_UID 101 / 33
+EXPLAIN SELECT * FROM slow_t WHERE stat = 1 AND uid = 42;
+--  [待验] possible_keys=ix_slow_uid，key=ix_slow_uid，rows≈101，filtered≈33%
+
+-- ===== 建 ix_slow_stat（此时表上索引：PRIMARY, ix_slow_uid, ix_slow_stat） =====
+CREATE INDEX ix_slow_stat ON slow_t (stat);
+ANALYZE TABLE slow_t;
+
+-- S2 after：stat = 1（H2：ix_stat 33335 / 33334）
+EXPLAIN SELECT * FROM slow_t WHERE stat = 1;
+--  [待验] 两种可能：type=ref / key=ix_slow_stat / rows≈33333；或 type=ALL / key=NULL（放弃索引）
+FLUSH STATUS;
+EXPLAIN ANALYZE SELECT * FROM slow_t WHERE stat = 1;
+SHOW SESSION STATUS WHERE Variable_name IN
+  ('Handler_read_key','Handler_read_next','Handler_read_rnd_next');
+
+-- S2 组合条件（两个索引都在）：possible_keys 应列出两条，key 选谁看成本
+EXPLAIN SELECT * FROM slow_t WHERE stat = 1 AND uid = 42;
+--  [待验] possible_keys=ix_slow_uid,ix_slow_stat，key 预期是 ix_slow_uid（选择性更高），rows≈101
+
+-- ===== 建 ix_slow_code（此时表上索引：PRIMARY, ix_slow_uid, ix_slow_stat, ix_slow_code） =====
+CREATE INDEX ix_slow_code ON slow_t (code);
+ANALYZE TABLE slow_t;
+
+-- S3 after：建了 ix_slow_code，UPPER(code) 仍然用不上（H2：100001 / 1 没变）
+EXPLAIN SELECT * FROM slow_t WHERE UPPER(code) = '42';
+--  [待验] type=ALL、key=NULL、possible_keys=NULL（索引在，但值对不上）
+
+-- S3 对症一：改写 SQL 去掉函数（H2：2 / 1）
+EXPLAIN SELECT * FROM slow_t WHERE code = '42';
+--  [待验] type=ref、possible_keys=ix_slow_code、key=ix_slow_code、key_len=83（utf8mb4：20*4+2+1）
+FLUSH STATUS;
+EXPLAIN ANALYZE SELECT * FROM slow_t WHERE code = '42';
+SHOW SESSION STATUS WHERE Variable_name IN
+  ('Handler_read_key','Handler_read_next','Handler_read_rnd_next');
+
+-- S3 对症二：MySQL 8.0.13+ 函数索引（表达式要再套一层括号），原 SQL 不用改
+CREATE INDEX ix_slow_upper ON slow_t ((UPPER(code)));
+ANALYZE TABLE slow_t;
+
+EXPLAIN SELECT * FROM slow_t WHERE UPPER(code) = '42';
+--  [待验] key=ix_slow_upper、type=ref；key_len 按 UPPER 返回类型算（utf8mb4 下对 VARCHAR(20) 仍是 83 量级）
+--  注意：8.0.13 以下没有函数索引，这条会报语法错，可以跳过这一截。
+--  生成列方案（5.7 也能用，H2 Day 2 用同一招）：见笔记，查询必须改写成 code_u = '42'。
+
 -- ============================================================
 --  收尾
 -- ============================================================

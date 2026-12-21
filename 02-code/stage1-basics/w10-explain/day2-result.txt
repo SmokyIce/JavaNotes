@@ -1,0 +1,128 @@
+==================== day2/SlowSql ====================
+
+   表 t：100000 行（分布同 W09 / W10 Day 1）；每条慢形状一个独立内存库，从「只有主键」起步
+   口径：H2 2.2.224 实测 scanCount / matched，不看毫秒；MySQL 栏写「该看哪一列 + 预期」，全部 [待验]
+   说明：大范围那条命中 98900 行（全表 98.9%），H2 在内存里快，这里只认「扫了多少行」这一层读数
+
+== S1 · 慢形状一：大范围（uid > 10，占全表 98.9%）
+   为什么慢：条件几乎不筛掉任何数据（命中 98900 / 100000），要定位的区间差不多就是整棵树。
+   step    change      H2 access path      scanned  matched  H2 extra
+   --------------------------------------------------------------------
+   before  无二级索引  T.tableScan         100001   98900    -
+   after   +ix_uid     IX_UID: UID > 10    99001    98900    -
+   改写法  +ix_uid     IX_UID: UID >= 11   98901    98900    -
+   缩窄    +ix_uid     IX_UID: UID > 990   1001     900      -
+   缩窄    +ix_uid     IX_UID: UID >= 991  901      900      -
+   SQL：
+     [before / 无二级索引] SELECT * FROM t WHERE uid > 10
+     [after / +ix_uid] SELECT * FROM t WHERE uid > 10
+     [改写法 / +ix_uid] SELECT * FROM t WHERE uid >= 11
+     [缩窄 / +ix_uid] SELECT * FROM t WHERE uid > 990
+     [缩窄 / +ix_uid] SELECT * FROM t WHERE uid >= 991
+   读法：
+     1) 加了 ix_uid，扫描从 100001 只降到 99001 —— 命中还是 98900 行；区间占 98.9% 时，走索引几乎等于全表。
+     2) 同样是「uid 大于 10」，写成 uid > 10 要扫 99001，写成 uid >= 11 只扫 98901（差 100 行 —— 正好是 uid=10 那一整组的 100 行）：读数上等价于严格大于把边界值那组也扫了一遍。
+     3) 缩窄范围才真有用：uid > 990 扫 1001 命中 900；换成 uid >= 991 扫 901 —— 同一个「边界整组」现象再出现一次。
+     4) 对症：这条查询本来就要返回 98900 行，索引救不了；能改的是范围宽度（或加 LIMIT / 分页）。
+   MySQL 该看哪一列 [待验]：
+     before：type=ALL、key=NULL、possible_keys=NULL、Extra=Using where；
+     after ：type=range、key=ix_uid、possible_keys=ix_uid、rows≈98900、filtered≈100；
+     看点：范围占 98.9% 时，MySQL 优化器可能嫌成本高回全表 —— possible_keys 有 ix_uid 但 key=NULL、type=ALL；
+           H2 一律走索引（实测走了），MySQL 会不会放弃只能实测。
+
+== S2 · 慢形状二：低选择性（stat = 1，三分之一的行都命中）
+   为什么慢：stat 只有 0/1/2 三个值，每一档约 1/3 的表；索引定位到的是一大片，不是一行。
+   step      change            H2 access path     scanned  matched  H2 extra
+   ---------------------------------------------------------------------------
+   before    无二级索引        T.tableScan        100001   33334    -
+   before    无二级索引        T.tableScan        100001   33       -
+   after     +ix_stat          IX_STAT: STAT = 1  33335    33334    -
+   after     +ix_stat          IX_STAT: STAT = 1  33335    33       -
+   再挑索引  +ix_stat +ix_uid  IX_UID: UID = 42   101      33       -
+   SQL：
+     [before / 无二级索引] SELECT * FROM t WHERE stat = 1
+     [before / 无二级索引] SELECT * FROM t WHERE stat = 1 AND uid = 42
+     [after / +ix_stat] SELECT * FROM t WHERE stat = 1
+     [after / +ix_stat] SELECT * FROM t WHERE stat = 1 AND uid = 42
+     [再挑索引 / +ix_stat +ix_uid] SELECT * FROM t WHERE stat = 1 AND uid = 42
+   读法：
+     1) 单列 ix_stat 把扫描从 100001 压到 33335（约 1/3）—— 命中 33334 行，本来就要返回 3.3 万行；索引只能缩到这片，救不了。
+     2) 两个索引都在时，stat = 1 AND uid = 42 引擎选的是 ix_uid：扫 101 命中 33（只有 ix_stat 时是 33335 / 33）—— 两个条件里有一个高选择性的，引擎会去用它。
+     3) 对症：低选择性列别单独做索引；查询本来就要 1/3 的表就分页 / 限流，或配一个高选择性条件。
+   MySQL 该看哪一列 [待验]：
+     before：type=ALL、key=NULL、rows 估算≈33333；
+     after ：type=ref、key=ix_stat、rows 估算≈33333（用了索引、估算行数照样很大 = 低选择性的典型信号）；
+             filtered：单条件 stat=1 约 33%；组合条件时 possible_keys=ix_stat,ix_uid，key 选谁看成本；
+             看点：MySQL 可能直接 type=ALL / key=NULL 放弃 ix_stat（优化器成本决策）—— 待验。
+
+== S3 · 慢形状三：函数包住列（WHERE UPPER(code) = '42'）
+   为什么慢：索引叶子存的是 code 原值；套了 UPPER() 之后条件值和索引项对不上，只能逐行算。
+   step          change                   H2 access path            scanned  matched  H2 extra
+   ---------------------------------------------------------------------------------------------
+   before        无二级索引               T.tableScan               100001   1        -
+   after         +ix_code                 T.tableScan               100001   1        -
+   对症：改写    +ix_code                 IX_CODE: CODE = '42'      2        1        -
+   对症：生成列  +ix_code_u，原 SQL 不改  T.tableScan               100001   1        -
+   对症：生成列  +ix_code_u，改查 code_u  IX_CODE_U: CODE_U = '42'  2        1        -
+   SQL：
+     [before / 无二级索引] SELECT * FROM t WHERE UPPER(code) = '42'
+     [after / +ix_code] SELECT * FROM t WHERE UPPER(code) = '42'
+     [对症：改写 / +ix_code] SELECT * FROM t WHERE code = '42'
+     [对症：生成列 / +ix_code_u，原 SQL 不改] SELECT * FROM t WHERE UPPER(code) = '42'
+     [对症：生成列 / +ix_code_u，改查 code_u] SELECT * FROM t WHERE code_u = '42'
+   读法：
+     1) 建了 ix_code 之后，UPPER(code) = '42' 还是全表 100001 命中 1 —— 索引在，但值对不上，等于没建。
+     2) 对症一：改写 SQL 去掉函数（code = '42'）→ 扫 2 命中 1（前缀边界，和 W09 Day 1 的 2 / 1 对上）。前提是语义等价（code 全是数字串，UPPER 改不了结果）。
+     3) 对症二（MySQL 8.0.13+）：函数索引 CREATE INDEX ix_upper_code ON t ((UPPER(code)))，
+        原 SQL 不用改、命中 key=ix_upper_code —— [待验]，已写进 mysql-verify.sql 第 11 段。
+     4) H2 试建表达式索引：语法报错 -> Syntax error in SQL statement "CREATE INDEX ix_upper ON t(UPPER[*](code))"; expected "ASC, DESC, NULLS, ,, )"; SQL statement:
+        H2 2.2.224 只能改用生成列模拟：code_u = UPPER(code) 上建 ix_code_u。
+        后两行：原 SQL 不改，就算有 ix_code_u 也照样全表 100001；改写成 code_u = '42' 才扫 2 命中 1。
+   MySQL 该看哪一列 [待验]：
+     原 SQL：type=ALL、possible_keys=NULL、key=NULL、Extra=Using where（和 Day 1 的 C6 同款）；
+     改写后：type=ref、key=ix_code、key_len=83（utf8mb4：20×4+2+1）、Extra=Using where 或 Using index condition；
+     函数索引后：key=ix_upper_code、type=ref、key_len 按函数返回类型算。
+
+== S4 · 慢形状四：深分页（ORDER BY uid LIMIT 10 OFFSET 90000）
+   为什么慢：OFFSET 不是「直接跳过去」而是「先数过去」—— 有索引也得从第 1 行数到第 90001 行。
+   step            change      H2 access path      scanned  matched  H2 extra
+   --------------------------------------------------------------------------------
+   before          无二级索引  T.tableScan         100001   10       -
+   after           +ix_uid     IX_UID              90010    10       index sorted
+   对症：游标      +ix_uid     IX_UID: UID >= 900  10       10       index sorted
+   对照：严格大于  +ix_uid     IX_UID: UID > 900   110      10       index sorted
+   SQL：
+     [before / 无二级索引] SELECT * FROM t ORDER BY uid LIMIT 10 OFFSET 90000
+     [after / +ix_uid] SELECT * FROM t ORDER BY uid LIMIT 10 OFFSET 90000
+     [对症：游标 / +ix_uid] SELECT * FROM t WHERE uid >= 900 ORDER BY uid LIMIT 10
+     [对照：严格大于 / +ix_uid] SELECT * FROM t WHERE uid > 900 ORDER BY uid LIMIT 10
+   找规律：同一个索引，只改 OFFSET ——
+   offset        H2 access path  scanned  matched  H2 extra
+   --------------------------------------------------------------
+   OFFSET 0      IX_UID          10       10       index sorted
+   OFFSET 10000  IX_UID          10010    10       index sorted
+   OFFSET 50000  IX_UID          50010    10       index sorted
+   OFFSET 90000  IX_UID          90010    10       index sorted
+   读法：
+     1) 无索引：全表 100001（还要内存排 10 万行）；加 ix_uid 后是免排序了（index sorted），
+        但仍扫 90010 行 = OFFSET 90000 + LIMIT 10。索引省的是排序，不是 OFFSET。
+     2) OFFSET 0 / 10000 / 50000 / 90000 → 扫描 10 / 10010 / 50010 / 90010，OFFSET 加多少就多扫多少。
+     3) 对症：用上一页的边界值做游标 —— WHERE uid >= 900 ORDER BY uid LIMIT 10，扫 10 命中 10。
+        OFFSET 90000 正好落在 uid=900 那一组的开头（uid 0..899 各 100 行，共 90000 行），所以边界取 900；
+        真实项目里取「上一页最后一条的排序键」，这里用等价的 >= 900 演示。
+     4) 顺手再证一次边界现象：WHERE uid > 900 要扫 110 —— 比 >= 900 多 100 行（uid=900 那 100 行白扫）。
+   MySQL 该看哪一列 [待验]：
+     Extra：有索引后应没有 Using filesort（对照无索引时有）；游标写法同；
+     type：OFFSET 写法通常是 index（扫整棵索引），游标写法是 range；key=ix_uid；
+     rows：估算值可能看不出 OFFSET 的成本 —— 要看真实扫了多少，用 EXPLAIN ANALYZE 的 actual rows
+          或 Handler_read_next 的增量（[待验]）。
+
+== 总账 · 四条慢形状：无索引 → 建索引 → 对症处理（H2 实测 scanned / matched）
+   #   慢形状                     before：无索引  建索引后                             对症后                          MySQL 关键列
+   ---------------------------------------------------------------------------------------------------------------------------------------------------
+   S1  大范围 uid > 10            100001 / 98900  ix_uid 99001 / 98900（几乎没省）     缩窄 uid >= 991 901 / 900       type / key / possible_keys
+   S2  低选择性 stat = 1          100001 / 33334  ix_stat 33335 / 33334（只缩到 1/3）  配 uid = 42 走 ix_uid 101 / 33  key_len / rows / filtered
+   S3  函数包列 UPPER(code)='42'  100001 / 1      ix_code 100001 / 1（失效）           改写成 code='42' 2 / 1          possible_keys / key / key_len
+   S4  深分页 OFFSET 90000        100001 / 10     ix_uid 90010 / 10 + index sorted     游标 uid >= 900 10 / 10         Extra / EXPLAIN ANALYZE
+   读法：加索引后扫描数「几乎没变 / 变差 / 还得改写法」的三条，才是今天真正想看的；
+         MySQL 的 type / key / key_len / rows / filtered / Extra 该看哪一列，逐条写在每段末尾。

@@ -1,7 +1,7 @@
 # W10 · EXPLAIN
 
 > **第一阶段 · 打基础（W01–W12）** ｜ 预计投入 ≈ 7 小时（每天 60 分钟）
-> 状态：🟨 进行中（Day 1 完成 12-21）　｜　开始日期：2026-12-21　｜　完成日期：____-__-__
+> 状态：🟨 进行中（Day 2 完成 12-21）　｜　开始日期：2026-12-21　｜　完成日期：____-__-__
 >
 > 💡 研究场景：一条慢 SQL 摆在面前。上周学会了看「扫了多少行」，这周要学会看
 > MySQL 的 `EXPLAIN` —— **每一列在回答什么问题，哪几列能当证据，哪几列只是估算**。
@@ -15,14 +15,16 @@
 - [x] rows
 - [x] possible_keys
 - [x] Extra
-- [ ] 自己制造慢 SQL
-- [ ] 建索引前后对比
+- [x] 自己制造慢 SQL
+- [x] 建索引前后对比
 
 > Day 1（12-21）勾前五格 —— 口径是「**每列回答什么问题、H2 能对上哪些**」：
 > `type`/`key` 由 H2 的访问路径（`direct lookup` / `IX_XXX` / `tableScan`）粗对上；
 > `rows` 只能和 H2 的 `scanCount` 比量级（一个是估算、一个是实测）；
 > `possible_keys`/`Extra` 只对号到概念层面，`key_len`/`ref`/`filtered` 连格都没有，全部 **[待验]**。
-> 「自己制造慢 SQL」「建索引前后对比」留给后面几天（Day 1 没动 MySQL 数据）。
+>
+> Day 2（12-21 · 第二个时间盒）勾后两格 —— 四条慢形状各自「无索引 before → 建索引 after → 对症处理」，
+> 全部是 H2 2.2.224 实测的 `scanCount` / `matched`，MySQL 栏仍标 **[待验]**（`mysql-verify.sql` 第 11 段）。
 
 ## 二、核心问题（能用自己的话脱稿讲出来，才算学会）
 
@@ -45,6 +47,14 @@ Day 1（已完成 12-21）   工具链：从 .gitkeep 建工程；lib/ 只有 1 
                          C 只能等 MySQL 的清单（6 条）
                        产出 day1-result.txt（112 行，连跑两遍逐字一致）
                        mysql-verify.sql 追加第 10 段（10 条案例的 MySQL 版，带 [待验] 预期）
+Day 2（已完成 12-21）  工具链：无新增依赖；仍只有 h2-2.2.224 一个 jar
+                       SlowSql：四条慢形状，每条一个独立内存库（w10slow1..4），从「只有主键」起步
+                         S1 大范围（uid > 10）            before → ix_uid → 改写法 / 缩窄
+                         S2 低选择性（stat = 1）          before → ix_stat → 配 uid = 42 走 ix_uid
+                         S3 函数包列（UPPER(code)='42'）   before → ix_code（失效）→ 改写 / 生成列（H2 没有函数索引）
+                         S4 深分页（OFFSET 90000）         before → ix_uid → 游标 uid >= 900
+                       产出 day2-result.txt（128 行，连跑两遍逐字一致）
+                       mysql-verify.sql 追加第 11 段（慢 SQL 前后对比 + MySQL 8 函数索引 [待验]）
 ```
 
 ---
@@ -138,6 +148,131 @@ id / select_type / table / partitions / type / possible_keys / key / key_len / r
 
 ---
 
+### Day 2 · 2026-12-21（周一 · 第二个时间盒）· 「自己制造慢 SQL + 建索引前后对比」
+
+> Day 1 是对号，Day 2 是倒过来用：先亲手造 4 条「慢形状」的 SQL，
+> 看它们在**没有索引**时扫多少行；再建「对症的」索引看变了多少 —— SQL 版的前后对照。
+> 口径没变：**只认扫描行数（`scanCount`）和命中行数（`matched`），不拿毫秒当证据**；MySQL 栏仍全部 `[待验]`。
+
+#### 1. 四条慢形状 + 对照方法
+
+每条慢形状各开一个独立内存库（`w10slow1` ~ `w10slow4`），表和数据同 W09（10 万行），
+每条都从「**只有主键**」的表起步（before），再建索引 / 改写 SQL（after），互不污染。
+
+| # | 慢形状 | SQL（简写） | 为什么慢 |
+| -: | :--- | :--- | :--- |
+| S1 | 大范围 | `WHERE uid > 10` | 命中 98900 / 100000（98.9% 的表），定位的区间几乎就是整棵树 |
+| S2 | 低选择性 | `WHERE stat = 1` | `stat` 只有 0/1/2 三个值，每档约 1/3；索引定位到一大片，不是一行 |
+| S3 | 函数包列 | `WHERE UPPER(code) = '42'` | 索引里存的是 `code` 原值，套了函数后条件值和索引项对不上，只能逐行算 |
+| S4 | 深分页 | `ORDER BY uid LIMIT 10 OFFSET 90000` | `OFFSET` 不是直接跳，是先数过去：有索引也得从第 1 行数到第 90001 行 |
+
+#### 2. S1 大范围：加了索引，只省 1000 行
+
+| step | 改了什么 | SQL | H2 路径 | 扫描 | 命中 | H2 extra |
+| :--- | :--- | :--- | :--- | ---: | ---: | :--- |
+| before | 无二级索引 | `uid > 10` | `T.tableScan` | 100001 | 98900 | - |
+| after | `+ix_uid` | `uid > 10` | `IX_UID: UID > 10` | 99001 | 98900 | - |
+| 改写法 | `+ix_uid` | `uid >= 11` | `IX_UID: UID >= 11` | 98901 | 98900 | - |
+| 缩窄 | `+ix_uid` | `uid > 990` | `IX_UID: UID > 990` | 1001 | 900 | - |
+| 缩窄 | `+ix_uid` | `uid >= 991` | `IX_UID: UID >= 991` | 901 | 900 | - |
+
+- **加了 `ix_uid`，扫描从 100001 只降到 99001**：命中还是 98900 行，区间占 98.9% 时走索引几乎等于全表。
+  索引不是「加了就快」——大范围、低选择性的条件，索引救不了。
+- **顺手捡到一个边界现象**：同样「uid 大于 10」，`uid > 10` 扫 99001，`uid >= 11` 只扫 98901，差 **100 行 = uid=10 那一整组**。
+  缩窄那组也一样（1001 vs 901）。读数上等价于「严格大于把边界值那一组也扫了一遍」。
+  机制（是不是从边界值那组开头开始扫）H2 源码没翻，MySQL 是否一样待验。
+- **对症**：这条查询本来就要返回 98900 行，索引救不了；能改的是范围宽度（`uid >= 991` 扫 901 命中 900），或加 LIMIT / 分页。
+- **MySQL 该看哪一列 `[待验]`**：before `type=ALL / key=NULL / possible_keys=NULL`；
+  after `type=range / key=ix_uid / rows≈98900 / filtered≈100`。
+  关键看 `possible_keys` 有 `ix_uid` 而 `key=NULL`、`type=ALL` 的情况 —— 范围占 98.9% 时 MySQL 优化器可能嫌成本高回全表，H2 不会（实测走了）。
+
+#### 3. S2 低选择性：索引只能缩到 1/3
+
+| step | 改了什么 | SQL | H2 路径 | 扫描 | 命中 | H2 extra |
+| :--- | :--- | :--- | :--- | ---: | ---: | :--- |
+| before | 无二级索引 | `stat = 1` | `T.tableScan` | 100001 | 33334 | - |
+| before | 无二级索引 | `stat = 1 AND uid = 42` | `T.tableScan` | 100001 | 33 | - |
+| after | `+ix_stat` | `stat = 1` | `IX_STAT: STAT = 1` | 33335 | 33334 | - |
+| after | `+ix_stat` | `stat = 1 AND uid = 42` | `IX_STAT: STAT = 1` | 33335 | 33 | - |
+| 再挑索引 | `+ix_stat +ix_uid` | `stat = 1 AND uid = 42` | `IX_UID: UID = 42` | 101 | 33 | - |
+
+- 单列 `ix_stat` 把扫描从 100001 压到 **33335**（约 1/3），和 W09 / W10 Day 1 的 33335 对上了；
+  命中 33334 行本来就要返回 3.3 万行 —— **索引只能缩到这片，救不了**。
+- 两个索引都在时，`stat = 1 AND uid = 42` 引擎选的是 **`ix_uid`**（扫 101 命中 33；只有 `ix_stat` 时是 33335 / 33）：
+  两个条件里有一个高选择性的，引擎会去用它。
+- **对症**：低选择性列别单独做索引；查询本来就要 1/3 的表就分页 / 限流，或配一个高选择性条件。
+- **MySQL 该看哪一列 `[待验]`**：`type=ref` + `rows` 估算仍约 33333 是低选择性的典型信号；
+  `filtered` 约 33%；组合条件时 `possible_keys=ix_stat,ix_uid`、`key` 选谁看成本；
+  MySQL 可能直接 `type=ALL / key=NULL` 放弃 `ix_stat`（成本决策）。
+
+#### 4. S3 函数包列：建了索引也白建，得改写法
+
+| step | 改了什么 | SQL | H2 路径 | 扫描 | 命中 | H2 extra |
+| :--- | :--- | :--- | :--- | ---: | ---: | :--- |
+| before | 无二级索引 | `UPPER(code) = '42'` | `T.tableScan` | 100001 | 1 | - |
+| after | `+ix_code` | `UPPER(code) = '42'` | `T.tableScan` | 100001 | 1 | - |
+| 对症：改写 | `+ix_code` | `code = '42'` | `IX_CODE: CODE = '42'` | 2 | 1 | - |
+| 对症：生成列 | `+ix_code_u`，原 SQL 不改 | `UPPER(code) = '42'` | `T.tableScan` | 100001 | 1 | - |
+| 对症：生成列 | `+ix_code_u`，改查 `code_u` | `code_u = '42'` | `IX_CODE_U: CODE_U = '42'` | 2 | 1 | - |
+
+- **建了 `ix_code` 之后 `UPPER(code) = '42'` 还是全表 100001**（命中 1）—— 索引在，但值对不上，等于没建。
+- **对症一（改写 SQL）**：去掉函数写成 `code = '42'` → 扫 2 命中 1（和 W09 Day 1 的 2 / 1 对上）。
+  前提是语义等价：`code` 全是数字字符串，`UPPER` 改不了结果；真实业务里 `UPPER(name)` 改成 `name` 得先确认排序规则不区分大小写。
+- **对症二（MySQL 8.0.13+ 函数索引）**：`CREATE INDEX ix_upper_code ON t ((UPPER(code)))`，原 SQL 不用改，命中 `key=ix_upper_code` —— **[待验]**，已写进 `mysql-verify.sql` 第 11 段。
+- **H2 没有函数索引**：试 `CREATE INDEX ix_upper ON t(UPPER(code))` 直接报语法错
+  （`Syntax error ... expected "ASC, DESC, NULLS, ,, )"`）。
+  只能改用**生成列**模拟：`code_u VARCHAR(20) GENERATED ALWAYS AS (UPPER(code))` 上建 `ix_code_u`。
+  注意后两行：**原 SQL 不改，有生成列索引也照样全表 100001**（H2 不会把表达式和生成列对上）；改写成 `code_u = '42'` 才扫 2 命中 1。
+- **MySQL 该看哪一列 `[待验]`**：原 SQL `type=ALL / possible_keys=NULL / key=NULL / Extra=Using where`（和 Day 1 C6 同款）；
+  改写后 `type=ref / key=ix_code / key_len=83`（utf8mb4：20×4+2+1）；函数索引后 `key=ix_upper_code`。
+
+#### 5. S4 深分页：索引省的是排序，不是 OFFSET
+
+| step | 改了什么 | SQL | H2 路径 | 扫描 | 命中 | H2 extra |
+| :--- | :--- | :--- | :--- | ---: | ---: | :--- |
+| before | 无二级索引 | `ORDER BY uid LIMIT 10 OFFSET 90000` | `T.tableScan` | 100001 | 10 | - |
+| after | `+ix_uid` | 同上 | `IX_UID` | 90010 | 10 | `index sorted` |
+| 对症：游标 | `+ix_uid` | `WHERE uid >= 900 ORDER BY uid LIMIT 10` | `IX_UID: UID >= 900` | 10 | 10 | `index sorted` |
+| 对照：严格大于 | `+ix_uid` | `WHERE uid > 900 ORDER BY uid LIMIT 10` | `IX_UID: UID > 900` | 110 | 10 | `index sorted` |
+
+同一个索引 `ix_uid`，只改 OFFSET：
+
+| OFFSET | H2 路径 | 扫描 | 命中 | H2 extra |
+| ---: | :--- | ---: | ---: | :--- |
+| 0 | `IX_UID` | 10 | 10 | `index sorted` |
+| 10000 | `IX_UID` | 10010 | 10 | `index sorted` |
+| 50000 | `IX_UID` | 50010 | 10 | `index sorted` |
+| 90000 | `IX_UID` | 90010 | 10 | `index sorted` |
+
+- 无索引是全表 100001（还要内存排 10 万行）；加 `ix_uid` 后是 `index sorted` 免排序了，**但仍扫 90010 行 = OFFSET 90000 + LIMIT 10**。
+- OFFSET 0 / 10000 / 50000 / 90000 → 扫描 10 / 10010 / 50010 / 90010，**OFFSET 加多少就多扫多少**。
+  注意这里的规律是 `OFFSET + LIMIT`，**没有 +1**（LIMIT 凑够就停，不再探下一行）。
+- **对症：游标**（用上一页的边界值直接定位）：`OFFSET 90000` 正好落在 `uid=900` 那一组开头
+  （uid 0..899 各 100 行，共 90000 行），所以 `WHERE uid >= 900 ORDER BY uid LIMIT 10` 扫 **10** 命中 10。
+  真实项目里取「上一页最后一条的排序键」，这里用等价的 `>= 900` 演示。
+- 严格大于又来一次：`uid > 900` 扫 **110**（比 `>= 900` 多扫 100 行，uid=900 那一组白扫），和 S1 的现象互相印证。
+- **MySQL 该看哪一列 `[待验]`**：有索引后 `Extra` 应没有 `Using filesort`；`type` 是 `index`（扫整棵索引）或 `range`（游标）；
+  `rows` 估算可能看不出 OFFSET 的成本 —— 要看真实扫描用 `EXPLAIN ANALYZE` 的 actual rows 或 `Handler_read_next` 增量。
+
+#### 6. 总账
+
+| # | 慢形状 | before：无索引 | 建索引后 | 对症后 | MySQL 关键列 |
+| -: | :--- | :--- | :--- | :--- | :--- |
+| S1 | 大范围 `uid > 10` | 100001 / 98900 | `ix_uid` 99001 / 98900（几乎没省） | 缩窄 `uid >= 991` 901 / 900 | `type / key / possible_keys` |
+| S2 | 低选择性 `stat = 1` | 100001 / 33334 | `ix_stat` 33335 / 33334（只缩到 1/3） | 配 `uid = 42` 走 `ix_uid` 101 / 33 | `key_len / rows / filtered` |
+| S3 | 函数包列 `UPPER(code)='42'` | 100001 / 1 | `ix_code` 100001 / 1（失效） | 改写成 `code='42'` 2 / 1 | `possible_keys / key / key_len` |
+| S4 | 深分页 `OFFSET 90000` | 100001 / 10 | `ix_uid` 90010 / 10 + `index sorted` | 游标 `uid >= 900` 10 / 10 | `Extra / EXPLAIN ANALYZE` |
+
+一句话收口：**「加索引」只对「等值 / 窄范围 / 排序 + LIMIT」这类形状管用；大范围、低选择性、函数包列、深分页这四类，加索引要么没用、要么只省一半，对症的办法分别是缩窄、配高选择性条件、改写法、换游标。**
+
+#### 7. 收口
+
+- Day 2 产出：`w10-explain/day2/SlowSql.java` + `day2-result.txt`（128 行，连跑两遍逐字一致）；`mysql-verify.sql` 追加第 11 段（独立表 `slow_t` 的 before/after + MySQL 8 函数索引 `[待验]`）。
+- 口径：H2 2.2.224 实测 `scanCount` / `matched`；MySQL 栏全 `[待验]`；「严格大于多扫一整组」是读数上的等价现象，机制与 MySQL 是否一致都未证实。
+- 下一步（Day 3）：照 W09 的样子写 `day3/BoardCheck`（列对号 + 10 条案例 + 四条慢形状前后对比写成断言），然后 W10 封板。
+
+---
+
 ## 四、踩坑与 Bug 复盘
 
 | 现象 | 原因 | 排查过程 | 解决 | 底层原理 |
@@ -146,6 +281,11 @@ id / select_type / table / partitions / type / possible_keys / key / key_len / r
 | 任务里一直写「EXPLAIN 十列」，照这个数会漏掉两列 | 「十列」是 MySQL 5.7 之前的老格式，5.7 起多了 `partitions` 和 `filtered` | 翻 MySQL 8.0 文档里 `EXPLAIN` 的输出列定义，逐个数出 12 列 | 笔记与代码都按 12 列对号，同时注明老十列是哪十个 | 版本演进：列多了，但 `type / key / rows / Extra` 这组核心没变 |
 | H2 主键索引叫 `PRIMARY_KEY_5`，看着像随机后缀 | H2 自己生成的索引名，不是 MySQL 的 `PRIMARY` | 建表后直接 `EXPLAIN` 看了一眼 | 文档里写清「H2 自动名，只看路径含义」；不进任何断言 | 不同引擎命名不同：MySQL 主键索引固定叫 `PRIMARY`，H2 给内部编号 |
 | 想拿 H2 的计划去补 `key_len` / `possible_keys` | H2 的 `EXPLAIN ANALYZE` 只有路径 + `scanCount` | 对比 H2 输出与 MySQL 列清单，逐列确认有没有对应 | 单独列「只能等 MySQL 的清单」6 条，全部标 `[待验]` | 两个引擎的优化器和计划格式不同，没有的列不能硬凑 |
+| `uid > 10` 建了 `ix_uid` 后预期扫 98901，实跑 99001（多 100） | 严格大于的边界把边界值 `uid=10` 那一整组（100 行）也扫了 | 换写成 `uid >= 11` 实测 98901；缩窄的 1001 / 901、游标的 110 / 10 反复印证 | 读法改成「严格大于多扫边界值一整组（读数等价）」；机制标未证实 | H2 的 range 边界从边界值那组起扫、扫出来再过滤；MySQL 是否一样待验 |
+| 深分页 SQL 一开始写 `ORDER BY uid, id`，加了 `ix_uid` 计划仍是 `T.tableScan` 100001 | 多带一个 `id` 后排序键和索引顺序对不上，`index sorted` 消失 | 换 `ORDER BY uid` 立刻走 `IX_UID` 90010 + `index sorted` | 深分页改用 `ORDER BY uid`（同 uid 内顺序不保证，但扫描数稳定） | `ix_uid` 的 key 是 `uid + rowid`，H2 不把 rowid 当可用排序键；排序键必须和索引列一致 |
+| `CREATE INDEX ix_upper ON t(UPPER(code))` 直接语法报错 | H2 2.2.224 不支持表达式 / 函数索引 | 看报错 `expected "ASC, DESC, NULLS, ,, )"` | 改用生成列 `code_u = UPPER(code)` + 索引模拟 | H2 2.2.224 没有函数索引；MySQL 8.0.13+ 有 `((UPPER(code)))` 待验 |
+| 生成列 + `ix_code_u` 建好了，`UPPER(code)='42'` 还是 100001 | H2 不会把查询里的表达式和生成列自动对上 | 两条 SQL 对照：原 SQL 100001、改查 `code_u` 得 2 / 1 | 只有改写成 `code_u = '42'` 才吃到索引 | 生成列是「物化成一列」，查询必须写这一列（和 MySQL 函数索引自动匹配不同，待验） |
+| 深分页 OFFSET 系列扫描数是 90010 而不是 90011 | LIMIT 凑够 10 行就停，不再往后探一行 | OFFSET 0/10000/50000/90000 → 10/10010/50010/90010 | 笔记写明规律是 `OFFSET + LIMIT`，没有 +1 | W09 的「扫描 = 命中 + 1」是区间扫到底的情形；`FETCH NEXT` 满足即停，不走末尾探测 |
 
 ## 五、面试会怎么问
 
@@ -161,6 +301,10 @@ id / select_type / table / partitions / type / possible_keys / key / key_len / r
 - `ORDER BY ... LIMIT 10` 怎么从 `EXPLAIN` 看出「免排序」？出现 `Using filesort` 说明什么？
 - `EXPLAIN` 和 `EXPLAIN ANALYZE` 的区别？什么时候用哪个？
 - H2 的 `scanCount` 和 MySQL 的 `rows` 能直接放一张表比吗？为什么？
+- 同事说「这条 SQL 慢，加个索引吧」—— 哪几类查询加了索引也没用？各自怎么对症？
+- `WHERE UPPER(code) = '42'` 上建了 `code` 的索引还是全表扫，为什么？有哪三种改法？
+- 深分页 `LIMIT 10 OFFSET 90000` 明明走了索引，为什么还慢？索引省掉的是什么、没省掉的是什么？
+- 你写测试验证「加索引前后有变化」时，怎么保证前后两组数可比？（同表同数据、每条独立底座、只看扫描行数不看毫秒）
 
 ## 六、一句话总结
 
@@ -173,6 +317,7 @@ id / select_type / table / partitions / type / possible_keys / key / key_len / r
 | 日期 | 星期 | 学习内容 | 用时 | 产出物 | ✅ |
 | :--- | :--- | :--- | ---: | :--- | :--: |
 | 12-21 | 一 | W10 Day 1：EXPLAIN 十列先对号 + 10 条案例（H2 实测 + MySQL 待验预期） | 60 min | `w10-explain/day1/ExplainCases` + `day1-result.txt`（112 行）+ `mysql-verify.sql` 第 10 段 + 笔记 Day 1 | ✅ |
+| 12-21 | 一 | W10 Day 2（第二个时间盒）：自己制造慢 SQL + 建索引前后对比（四条慢形状 before → after → 对症） | 60 min | `w10-explain/day2/SlowSql` + `day2-result.txt`（128 行）+ `mysql-verify.sql` 第 11 段 + 笔记 Day 2 | ✅ |
 |  | 二 |  |  |  |  |
 |  | 三 |  |  |  |  |
 |  | 四 |  |  |  |  |
@@ -214,3 +359,25 @@ id / select_type / table / partitions / type / possible_keys / key / key_len / r
 
 因为本机 MySQL 的 root 密码未知（试连全 `1045`），今天一条 MySQL 语句都没跑成。H2 的 `EXPLAIN ANALYZE` 能真跑出访问路径和 `scanCount`，这些是实测；MySQL 的列含义来自文档与常见输出，只能写成「该看哪一列 + 预期值」，并逐条标 `[待验]`。
 口径混了会怎样：把「H2 走了 `IX_STAT`」说成「MySQL 低选择性也会用索引」、把「H2 `SELECT *` 与 `SELECT uid` 都是 101」说成「覆盖索引不影响扫描数」——**拿别的引擎或别的口径的证据下结论**。上周已经吃过一次（覆盖索引收益只能推算）；这周的做法是：能实测的写实测（H2），不能的列清单 + 写清预期，等 `mysql-verify.sql` 第 10 段跑完再改口径。
+
+**Q4 · 「自己制造慢 SQL + 建索引前后对比」怎么设计？四条慢形状各自说明了什么？**
+
+**怎么设计**（想让前后两组数字能比，有三件事）：
+
+- **底座干净**：每条慢形状一个独立内存库，表从「只有主键」起步，before 才是真的无索引；前面测过的索引不会混进来。
+- **只盯一个读数**：H2 的 `scanCount`（扫了多少行）+ `matched`（命中多少行）。不看毫秒 —— 缓存、JIT、机器都会让耗时说谎。
+- **对照三段**：无索引 before → 建对症索引 after → 对症处理（缩窄 / 改写 / 换游标）。同一张表、同一份数据，三段才可比。
+
+**四条结论**：
+
+1. **大范围**（`uid > 10`）：加 `ix_uid` 从 100001 只降到 **99001**（命中 98900，占 98.9%）—— 区间几乎就是整棵树，走索引约等于全表。对症是缩窄（`uid >= 991` 扫 901 命中 900）。
+2. **低选择性**（`stat = 1`）：`ix_stat` 只从 100001 压到 **33335**（1/3）；命中 33334 行本来就要输出这么多。对症是配高选择性条件（`stat = 1 AND uid = 42` 走 `ix_uid` 扫 101 命中 33）或分页。
+3. **函数包列**（`UPPER(code) = '42'`）：建了 `ix_code` 还是 **100001 / 1** —— 索引在但值对不上，等于没建。对症：改写 `code = '42'`（2 / 1）；MySQL 8.0.13+ 函数索引 `((UPPER(code)))` `[待验]`；H2 没有函数索引，用生成列 `code_u` + 索引并改写 `code_u = '42'`（2 / 1）。
+4. **深分页**（`OFFSET 90000`）：加 `ix_uid` 后是 `index sorted` 免排序了，但仍扫 **90010 = OFFSET + LIMIT**，且 OFFSET 加多少就多扫多少（0 / 10000 / 50000 / 90000 → 10 / 10010 / 50010 / 90010）。对症是游标 `uid >= 900`（扫 10）。**索引省的是排序，不是 OFFSET。**
+
+**两个顺带实测的细节**：
+
+- **严格大于的边界多扫边界值一整组**：`uid > 10` 99001 vs `uid >= 11` 98901（差 100 = uid=10 那一组）；`uid > 900` 110 vs `uid >= 900` 10。读数上等价，机制未证实、MySQL 待验。
+- **OFFSET 的扫描数是 `OFFSET + LIMIT`，没有 +1**：LIMIT 凑够就停，不走 W09 那个「末尾探测」。
+
+**口径**：以上全部是 H2 2.2.224 实测；MySQL 的 `type / key / possible_keys / key_len / rows / filtered / Extra` 与「优化器会不会放弃索引」仍在 `mysql-verify.sql` 第 11 段等账号。

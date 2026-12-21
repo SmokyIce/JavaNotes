@@ -12,15 +12,14 @@
 
 M0 封板 10-27 → M1 封板 11-20 → **M2 封板 12-10（W05 11-25 / W06 11-30 / W07 12-07 / W08 12-10）**，M3 数据层进行中。
 
-- 已完成：**W09 全封板（12-18）**：Day 3 封板 `day3/BoardCheck` **34/34** + 负向验证 `exit=1`，七格全勾，`PROGRESS.md` 9/48。
-- **W10 Day 1 已完成（12-21）**：`w10-explain/` 建工程，`ExplainCases` 三段（12 列对号 / 10 条案例 / 只能等 MySQL 清单 6 条），`day1-result.txt` 112 行连跑两遍一致；`mysql-verify.sql` 加第 10 段（10 条 EXPLAIN 案例）；W10 勾 5 格（type / key / rows / possible_keys / Extra），`MySQL.md` 6 题；**删掉了 `lab/04-slow-sql-explain`**（`lab/` 剩 6 个空目录）。
-  - 读数：主键 `id=42` 是 `PRIMARY_KEY_5` 扫 **2** 命中 1（扫描 = 命中 + 1 在主键也成立）；10 条案例与 W09 对账 101/601/1001/1113/33335 全对得上；`rows` 是估算、`scanCount` 是实测，只能比量级。
-  - 口径：H2 只能接住三样（访问路径对 type/key、scanCount 对 rows 量级、index sorted 对 Extra 免排序）；`possible_keys`/`key_len`/`ref`/`filtered`/优化器放弃索引/Extra 全套全标 **[待验]**。
-- **下一步：W10 Day 2 = 自己制造慢 SQL + 建索引前后对比**（`w10-explain/day2/SlowSql`：造 3~4 条慢形状 SQL → 无索引读数 → 建对症索引 → 再量一次；勾 W10 余两格；`mysql-verify.sql` 第 11 段；`MySQL.md` +1；Day 3 写 `day3/BoardCheck` 封板 W10）。
+- **W09 全封板（12-18）**：Day 3 封板 `day3/BoardCheck` **34/34** + 负向验证 `exit=1`，七格全勾，`PROGRESS.md` 9/48。
+- **W10 Day 1 已完成（12-21）**：`w10-explain/` 建工程，`ExplainCases` 三段（12 列对号 / 10 条案例 / 只能等 MySQL 清单 6 条），`day1-result.txt` 112 行；`mysql-verify.sql` 第 10 段；W10 勾 5 格；删 `lab/04-slow-sql-explain`（`lab/` 剩 6 个空目录）。
+- **W10 Day 2 已完成（12-21 · 第二个时间盒）**：`day2/SlowSql` 四条慢形状（各自独立内存库 `w10slow1..4`，从只有主键起步）：S1 `uid > 10` 100001→`ix_uid` 99001（缩窄 `uid >= 991` 901）、S2 `stat = 1` 100001→`ix_stat` 33335（配 `uid=42` 走 `ix_uid` 101/33）、S3 `UPPER(code)='42'` 100001→`ix_code` 仍 100001（改写 2/1；H2 无函数索引，生成列 `code_u` + 索引且必须改查 `code_u` 才 2/1）、S4 `OFFSET 90000` 100001→`ix_uid` 90010 + index sorted（游标 `uid >= 900` 10/10）；`day2-result.txt` 128 行；`mysql-verify.sql` 第 11 段（独立表 `slow_t`）；W10 七格全勾；`MySQL.md` 7 题。两条边界读数：**严格大于多扫边界值一整组 100 行**（`uid > 10` 99001 vs `uid >= 11` 98901；`> 900` 110 vs `>= 900` 10）、**OFFSET 扫描数 = OFFSET + LIMIT 无 +1**（90010）。
+- **下一步：W10 Day 3 = 收尾封板**（`day3/BoardCheck`：列对号 + 10 条案例 + 四条慢形状 before/after + 边界现象；负向验证；笔记 🟩；`PROGRESS.md` 10/48；开 W11 MySQL 事务与锁）。
   ⚠️ 覆盖索引 / 回表口径：**结构已实测，收益只推算**（400 vs 0）；H2 `scanCount` 不数回表，推算不许与实测同表。
 - **MySQL 装了但进不去**：`E:\MySQL\MySQL Server 8.0`，3306 在听，root 密码未知（全 `1045`）。
-  别重置它；MySQL 版验证脚本在 `w09-mysql-index/mysql-verify.sql`（10 段：W09 九段 + W10 Day 1 十案例），等账号。
-- 题库：Java基础 24 / Java并发 12 / Spring **35** / MySQL **6**。
+  别重置它；MySQL 版验证脚本在 `w09-mysql-index/mysql-verify.sql`（**11 段**：W09 九段 + W10 Day 1 十案例 + Day 2 慢 SQL 对比），等账号。
+- 题库：Java基础 24 / Java并发 12 / Spring **35** / MySQL **7**。
 - 待办：`pom.xml` 仍未验证（本机无 Maven）；`readOnly` 只对 H2 成立，换 MySQL 要重跑 w07 `BoardCheck` 的 S7；`02-code/lab/` 剩 6 个空规划目录待定。
 
 ## 目录职责
@@ -62,6 +61,7 @@ M0 封板 10-27 → M1 封板 11-20 → **M2 封板 12-10（W05 11-25 / W06 11-3
 - **W08 异步**：**判据只有一个 —— 方法体在哪个线程**；耗时会被空壳 `sleep(0)`、冷启动、15.6ms 精度骗。**「配了池」≠「池生效」**：多个 `TaskExecutor` 又没 `@Primary`、没一个叫 `taskExecutor` → `getBean` 抛 `NoUniqueBeanDefinition` → `AsyncExecutionInterceptor:158` 兜底 `new SimpleAsyncTaskExecutor()`，只留一句 INFO，8 任务开 8 线程反而更快；默认执行器就是它，线程名 = 类短名 + 序号。**异步 + 事务边界**：子线程 `active=false`、绑定 null → 看不见外层未提交行，自己写的行 autocommit 落地、外层回滚带不走（账本 `[1,2,201]`）；**`@Async`+`@Transactional` 同方法 → 异步在外层、事务在内层，事务是真的**（`AsyncAnnotationBeanPostProcessor:91-93` + `addAdvisor(0,…)`）；`afterCommit` 里 `active` 仍 true 但已能读已提交数据；`void` 异常只进 `SimpleAsyncUncaughtExceptionHandler` 一条 ERROR，数据不回滚；`Future` 不 `get()` 没人知道。**上下文**：普通 ThreadLocal 异步里 `null` 是「没设过」；`InheritableThreadLocal` 只建线程时抄一次，池复用读到上一条任务的脏值；`RequestContextHolder` 默认 `NamedThreadLocal`；`TaskDecorator` 能成靠 `ThreadPoolTaskExecutor.initializeExecutor:252-272` 覆写 `execute()` 先 decorate 再 `super.execute`，抓/放/`finally` 清三步缺一不可。封板 `AsyncBoard` 20/20。
 - **W09 索引（H2 2.2.224 实测）**：`uid=42` 100001→101，**扫描 = 命中 + 1**（区间末尾探测）；`ORDER BY uid LIMIT 10` 扫 10 + `index sorted`；`stat=1` 33335；`(a,b,cc)` 七种 WHERE **2/101/1001**，跳 b 写 a+cc 扫描同「只用 a」但命中 1000→10；WHERE 书写顺序无关；四种失效（函数/运算/隐式转换/左通配）全 100001，前缀 LIKE 1113 命中 1111。树高：`MVMap.getRootPage()` 逐页数，**每页只装 24~40 条、扇出 25 上下 → 1k/1w/10w/30w 行 = 2/3/4/4 层**；主表 key=主键值、value=整行；**二级索引 key = 索引列+rowid、value=NULL**；VARCHAR 主键主表退回 rowid、主键另占树；**回表 = `dataMap.get(rowid)`**。推算（InnoDB 16KB/14B）扇出 1170、100B 行 131 行/叶、三层 1.79 亿 / 2053 万；回表 100×4=400 页访问（推算，覆盖 0），**不与实测 `scanCount` 101 同表**。覆盖判据：**SELECT 要的列 ⊆ 索引叶子给的列（索引列 + rowid）**。封板 `day3/BoardCheck` 34/34，负向验证 `exit=1`；断言只钉访问路径与代价，不钉 node 文本。
 - **W10 Day 1 EXPLAIN 对号（12-21，H2 实测 + MySQL 待验）**：MySQL 8.0 的 EXPLAIN 是 **12 列**（老十列 + 5.7 新增 `partitions`/`filtered`）；H2 只能接住三样（访问路径对 `type`/`key`、`scanCount` 对 `rows` 量级、`index sorted` 对 `Extra` 免排序），`rows` 是估算 ≠ `scanCount` 实测。10 案例读数：`cc=7` 100001/1000、主键 `id=42` **`PRIMARY_KEY_5` 扫 2 命中 1**、`uid=42` 101/100、范围 601/600、跳列 `a=1 AND cc=1` 1001/10、`UPPER(code)` 100001/1、`LIKE '42%'` 1113/1111、`ORDER BY uid LIMIT 10` 10 + `index sorted`、`stat=1` 33335/33334、`SELECT uid` 101/100（与 W09 Day 1 全复现）。`possible_keys`/`key_len`/`ref`/`filtered`/优化器放弃索引/`Extra` 全套全标 **[待验]**（`mysql-verify.sql` 第 10 段）。主键扫描也是「命中 + 1」（2 = 1 + 1）；`PRIMARY_KEY_5` 是 H2 自动索引名，不进断言。
+- **W10 Day 2 慢 SQL 对比（12-21，H2 实测）**：四条慢形状「无索引 / 建索引 / 对症」：S1 大范围 100001→99001→901、S2 低选择性 100001→33335→101、S3 函数包列 100001→100001→2、S4 深分页 100001→90010（+index sorted）→10；OFFSET 0/10k/50k/90k → 10/10010/50010/90010（= OFFSET+LIMIT）。**严格大于比 `>=` 多扫边界值一整组 100 行**（`uid>10` 99001 vs `>=11` 98901）；H2 无函数索引（表达式索引语法报错），生成列索引不会自动匹配原表达式；MySQL 8 函数索引 `((UPPER(code)))` 与优化器放弃索引仍 `[待验]`（第 11 段）。
 
 ## 工作方式的硬教训
 
@@ -79,6 +79,7 @@ M0 封板 10-27 → M1 封板 11-20 → **M2 封板 12-10（W05 11-25 / W06 11-3
 - **静态计数器不归零，后一段就替前一段付账**；换库/换表也要 `reset()`。
 - 表格按显示宽度补空格（中文占两格）；`%-14s` 遇超长值照样推走整列；标签尽量只用 ASCII。
 - **断言别钉比结论更死的字符串**（H2 计划条件顺序随 WHERE 书写走）。
+- **对照实验的排序键要和索引列一致**：多带一列（`ORDER BY uid, id`）会让 `index sorted` 消失、退回全表（12-21 栽过）；H2 生成列索引不会自动匹配原表达式，查询必须写那一列。
 - 快照用直接 `java` + `-Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8`（`./run.sh` 会把 javac 两行打进去）；`System.out` 重定向不看 `-Dfile.encoding`。
 
 **证据口径**

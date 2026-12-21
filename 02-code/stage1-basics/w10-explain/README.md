@@ -2,9 +2,10 @@
 
 > M3 第二周。上周把「索引省了多少行」量出来了（H2 的 `scanCount`）；
 > 这一周要认的是 MySQL `EXPLAIN` 那张表 —— 每个字段在回答什么问题。
-> **账号还是没拿到**（root 仍 `1045`），所以 Day 1 先做能做的那半：
-> 把列对号，把 H2 能对上的三样（访问路径 / `scanCount` / `index sorted`）与
-> 只能等 MySQL 的（`possible_keys` / `key_len` / `ref` / `filtered` / `Extra` 全套）分清楚。
+> **账号还是没拿到**（root 仍 `1045`），所以这周的读数全部在 **H2 2.2.224** 上取，
+> MySQL 栏一律写「该看哪一列 + 预期」并标 **[待验]**。
+> Day 1：把 EXPLAIN 的 12 列对号（H2 能对上的三样 / 只能等 MySQL 的六样），10 条案例；
+> Day 2：自己制造 4 条慢 SQL（大范围 / 低选择性 / 函数包列 / 深分页），每条「无索引 → 建对症索引 → 对症处理」对比扫描行数。
 
 ## 一、环境（和 W09 一样）
 
@@ -20,14 +21,18 @@
 ```bash
 export PATH="/c/Program Files/Java/jdk-17/bin:$PATH"
 ./run.sh                        # = ExplainCases：列对号表 + 10 条案例 + 只能等 MySQL 的清单
+./run.sh SlowSql                # Day 2：四条慢形状 before → after → 对症
 ./run.sh day1.ExplainCases      # 全名写法
+./run.sh day2.SlowSql           # 全名写法
 ```
 
-快照 `day1-result.txt` 用直接 `java` 生成（`./run.sh` 会把两行 javac 提示也打进去）：
+快照 `day1-result.txt` / `day2-result.txt` 用直接 `java` 生成（`./run.sh` 会把两行 javac 提示也打进去）：
 
 ```bash
 java -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 \
      -cp "out;lib/*" com.newt.java48.w10.day1.ExplainCases
+java -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 \
+     -cp "out;lib/*" com.newt.java48.w10.day2.SlowSql
 ```
 
 ## 三、目录
@@ -37,10 +42,12 @@ w10-explain/
 ├── lib/h2-2.2.224.jar
 ├── src/main/java/com/newt/java48/w10/
 │   ├── day1/ExplainCases.java      A 列对号表 / B 10 条案例 / C 只能等 MySQL 的清单
+│   ├── day2/SlowSql.java           四条慢形状：无索引 before → 建对症索引 → 对症处理 + 总账表
 │   └── support/
 │       ├── Db.java                 建库 / 灌数 / 解析 EXPLAIN ANALYZE / 按显示宽度排版（从 w09 拷，包名改 w10）
 │       └── Plan.java               一条计划的读数：访问路径 + scanCount + index sorted + direct lookup
 ├── day1-result.txt                 112 行，连跑两遍逐字一致
+├── day2-result.txt                 128 行，连跑两遍逐字一致
 ├── run.sh / run.bat
 └── sources.txt
 ```
@@ -126,7 +133,54 @@ MySQL 8.0 的 `EXPLAIN` 实际输出 **12 列**：
 - 「MySQL 该看哪一列 + 预期值」全部是 **[待验]** 预期，不是实测结论。
 - 10 条 SQL 已追加进 `w09-mysql-index/mysql-verify.sql` 第 10 段，账号到位先跑它。
 
-## 五、踩的坑 / 注意
+## 五、Day 2（2026-12-21 · 第二个时间盒）· 自己制造慢 SQL + 建索引前后对比
+
+### 1. 怎么造对照
+
+- 每条慢形状一个独立内存库（`w10slow1..4`，表结构 / 数据同 W09 的 10 万行），每条都从「**只有主键**」起步。
+- 三段对照：**无索引 before → 建对症索引 after → 对症处理**；只看 `scanCount` / `matched`，不看毫秒。
+- 四条慢形状：S1 大范围 `uid > 10`、S2 低选择性 `stat = 1`、S3 函数包列 `UPPER(code) = '42'`、S4 深分页 `OFFSET 90000`。
+
+### 2. 前后对比（H2 实测：scanned / matched）
+
+| # | 慢形状 | before（无索引） | 建索引后 | 对症后 |
+| -: | :--- | :--- | :--- | :--- |
+| S1 | 大范围 `uid > 10` | 100001 / 98900 | `ix_uid` 99001 / 98900（几乎没省） | 缩窄 `uid >= 991` 901 / 900 |
+| S2 | 低选择性 `stat = 1` | 100001 / 33334 | `ix_stat` 33335 / 33334（只缩到 1/3） | 配 `uid = 42` 走 `ix_uid` 101 / 33 |
+| S3 | 函数包列 `UPPER(code) = '42'` | 100001 / 1 | `ix_code` 100001 / 1（失效） | 改写成 `code = '42'` 2 / 1 |
+| S4 | 深分页 `OFFSET 90000` | 100001 / 10 | `ix_uid` 90010 / 10 + `index sorted` | 游标 `uid >= 900` 10 / 10 |
+
+### 3. 三条结论 + 两个边界现象
+
+1. **加索引只对「等值 / 窄范围 / 排序 + LIMIT」管用** —— 大范围只省 1000 行；低选择性只缩到 1/3（命中 33334 行本来就要返回）；
+   函数包列索引失效（100001 没变）；深分页免排序了但仍扫 90010 = OFFSET + LIMIT（0 / 10000 / 50000 / 90000 → 10 / 10010 / 50010 / 90010）。
+2. **对症各有各的改法**：大范围缩窄；低选择性配高选择性条件（两个索引都在时 H2 选 `ix_uid`）；
+   函数包列改写 SQL（`code = '42'`）、MySQL 8.0.13+ 函数索引 `((UPPER(code)))` `[待验]`；
+   H2 2.2.224 **没有函数索引**（`CREATE INDEX ... ON t(UPPER(code))` 语法报错），用生成列 `code_u = UPPER(code)` + 索引模拟，
+   且**原 SQL 不改照样全表 100001**，必须改查 `code_u = '42'`（2 / 1）；深分页换游标 `WHERE uid >= 900 ORDER BY uid LIMIT 10`。
+3. **边界现象一：严格大于多扫边界值一整组** —— `uid > 10` 99001 vs `uid >= 11` 98901（差 100 = uid=10 那一组）；
+   `uid > 990` 1001 vs `uid >= 991` 901；`uid > 900` 110 vs `uid >= 900` 10。读数上等价，机制未证实，MySQL 待验。
+4. **边界现象二：OFFSET 的扫描数是 `OFFSET + LIMIT`，没有 +1**（90010 不是 90011）—— LIMIT 凑够就停，不走末尾探测。
+
+### 4. MySQL 该看哪一列（全部 `[待验]`）
+
+| # | MySQL 关键列 | 预期看点 |
+| -: | :--- | :--- |
+| S1 | `type` / `key` / `possible_keys` | before `ALL`+`NULL`；after `range`+`ix_uid`；范围占 98.9% 时优化器可能放弃索引（`possible_keys` 有、`key=NULL`）—— 待验 |
+| S2 | `key_len` / `rows` / `filtered` | `type=ref` 但 `rows≈33333` 是低选择性信号；两个索引时 `possible_keys` 列两条、`key` 选谁看成本 |
+| S3 | `possible_keys` / `key` / `key_len` | 原 SQL `key=NULL`、`type=ALL`；改写后 `key=ix_code`、`key_len=83`；函数索引后 `key=ix_slow_upper` |
+| S4 | `Extra` / `EXPLAIN ANALYZE` | 有索引后应无 `Using filesort`；`rows` 估算看不出 OFFSET 成本，看 `Handler_read_next` 增量 |
+
+MySQL 版全部写在 `w09-mysql-index/mysql-verify.sql` **第 11 段**（独立表 `slow_t`，先四条 before、再按顺序建索引测 after）。
+
+### 5. Day 2 踩的坑
+
+- 深分页 SQL 第一版写 `ORDER BY uid, id`（想稳定并列顺序）→ 加了 `ix_uid` 计划仍是 `T.tableScan` 100001，`index sorted` 消失；
+  多带一个 `id` 排序键就和索引顺序对不上。换 `ORDER BY uid` 才走 `IX_UID` 90010 + `index sorted`。
+- `uid > 10` 建索引后预期 98901，实跑 99001（多 100）→ 换 `uid >= 11` 得 98901，才挖出「严格大于多扫边界组」。
+- H2 生成列索引：`code_u` 上的索引建成了，但 `UPPER(code) = '42'` 仍然 100001 —— 不会自动匹配，必须改写查询列。
+
+## 六、踩的坑 / 注意
 
 1. **主键等值 H2 扫描数是 2 不是 1**：命中 1 行 + 末尾探测 1 次。第一版想写 1，跑出来才改成 2。
 2. **`PRIMARY_KEY_5` 是 H2 自动起的索引名**，不是 MySQL 的 `PRIMARY`；不进断言，只打印。
@@ -135,9 +189,8 @@ MySQL 8.0 的 `EXPLAIN` 实际输出 **12 列**：
 4. 试连 MySQL 用的是只读 `SELECT VERSION();`，没动库。
 5. 排版只对表格按显示宽度补空格（中文占两格）；`SQL / MySQL / 读法` 那几行是自由格式，不靠对齐。
 
-## 六、待办
+## 七、待办
 
-- [ ] 拿到 MySQL 账号后先跑 `w09-mysql-index/mysql-verify.sql`（第 1~9 段 W09、第 10 段今天的 10 条案例），
-      把真实 `EXPLAIN` 结果与 `day1-result.txt` 的 `[待验]` 逐条对，差异写回 W10 笔记。
-- [ ] Day 2：自己制造慢 SQL + 建索引前后对比（EXPLAIN 的正确用法）。
-- [ ] `lab/04-slow-sql-explain` 今日已删（W10 的 `w10-explain/` 就是它的用途）；`02-code/lab/` 还剩 6 个空目录，后续再定。
+- [ ] 拿到 MySQL 账号后先跑 `w09-mysql-index/mysql-verify.sql`（第 1~9 段 W09、第 10 段 Day 1 的 10 条案例、第 11 段 Day 2 的慢 SQL 对比），把真实 `EXPLAIN` 结果与 `day1-result.txt` / `day2-result.txt` 的 `[待验]` 逐条对，差异写回 W10 笔记。
+- [ ] Day 3：照 W09 写 `day3/BoardCheck`（列对号 + 10 条案例 + 四条慢形状 before/after + 边界现象），负向验证，封板 W10。
+- [ ] `lab/04-slow-sql-explain` 已删（W10 的 `w10-explain/` 就是它的用途）；`02-code/lab/` 还剩 6 个空目录，后续再定。
