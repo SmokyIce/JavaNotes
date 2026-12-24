@@ -624,3 +624,18 @@
   笔记 🟩；`PROGRESS.md` 10/48；开 W11 MySQL 事务与锁，账号仍 1045）。
 - 本次坑：`ORDER BY uid, id` 让 `index sorted` 消失（排序键必须与索引列一致）；`> 10` 比 `>= 11` 多扫 100（边界整组）；
   OFFSET 扫描数 = OFFSET + LIMIT 无 +1；H2 表达式索引语法报错、生成列不自动匹配。
+
+## 2026-12-24（第三十五次执行 · W10 Day 3 收尾封板，W10 封板）
+- 开工回归：w10 清空重编（5 java / 7 class，major 61）+ `ExplainCases` / `SlowSql`（去掉快照头两行后与快照逐字一致）；
+  w09 三入口 exit=0；w08 六入口 exit=0（`AsyncBoard` 20/20）；w07 `BoardCheck` 60/60；无中断代码、无新遗留。
+  12-21 → 12-24 隔两天，按口径不补课直接续 Day 3。顺手把超限的 `MEMORY.md` 压缩重写（17 KB → 13 KB）。
+- 推进 W10 Day 3：新建 `day3/BoardCheck`（四段 **35 条断言**：S1 列对号 4 / S2 10 条案例 11 / S3 四条慢形状 15 / S4 边界 5），
+  实测 **35/35**、`exit=0`、连跑两遍逐字一致；`day3-result.txt` 92 行；**负向验证**改坏 S2-2 → `34/35`、`exit=1`（`cygpath -w`）。
+- 新读数：`LIMIT 20 OFFSET 90000` → 90020、`LIMIT 1 OFFSET 0` → 1（`scan = OFFSET + LIMIT` 对任意 LIMIT 成立）；
+  **`uid > 900` 不带 LIMIT 时与 `>= 900` 都是 10001**（边界差值被抵消），带 `ORDER BY uid LIMIT 10` 才 110 vs 10。
+- 同步：W10 笔记 🟩（Day 3 整节 5 小节 + 踩坑 +2 → 11 + 面试 +3 → 19 + 参考要点 Q5 + 打卡 12-24；一句话总结按 `today.md` 留学员）、
+  `MySQL.md` 7 → 8（Q8 证据口径）、w10 README（§六 Day 3）、`PROGRESS.md` 10/48、`MILESTONES.md`（进展行 + W10 封板段 + M3 + 下一时间盒）、
+  `today.md`（12-24 已完成 + 下一时间盒 W11 Day 1 ACID + 隔离级别）、`MEMORY.md`、`2026-12-24.md`。
+- 下次起点：**W11 Day 1 = MySQL 事务与锁（ACID + 隔离级别）**：`w11-mysql-transaction-lock/` 从 `.gitkeep` 建，`lib/` 从 w10 拷 h2；
+  开工先只读试连 MySQL（仍 1045 就继续 H2、不重置）；W07 的 H2 隔离级别读数可对照但 W11 结论要重新出数；行锁/间隙锁 H2 验不了要如实标待 MySQL。
+- 本次坑：S1-2 第一版自己加的「脏标记」把 `filtered` 判失败（待验 ≠ H2 没对应）→ 改集合精确比对；复测旧读数前要把 SQL 抄全（`ORDER BY ... LIMIT` 那一截）。

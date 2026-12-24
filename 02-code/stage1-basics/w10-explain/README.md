@@ -5,7 +5,8 @@
 > **账号还是没拿到**（root 仍 `1045`），所以这周的读数全部在 **H2 2.2.224** 上取，
 > MySQL 栏一律写「该看哪一列 + 预期」并标 **[待验]**。
 > Day 1：把 EXPLAIN 的 12 列对号（H2 能对上的三样 / 只能等 MySQL 的六样），10 条案例；
-> Day 2：自己制造 4 条慢 SQL（大范围 / 低选择性 / 函数包列 / 深分页），每条「无索引 → 建对症索引 → 对症处理」对比扫描行数。
+> Day 2：自己制造 4 条慢 SQL（大范围 / 低选择性 / 函数包列 / 深分页），每条「无索引 → 建对症索引 → 对症处理」对比扫描行数；
+> Day 3：收尾封板 —— `day3/BoardCheck` 把两天的结论写成 **35 条断言**（实测 35/35，负向验证改坏一条 `exit=1`）。
 
 ## 一、环境（和 W09 一样）
 
@@ -22,17 +23,21 @@
 export PATH="/c/Program Files/Java/jdk-17/bin:$PATH"
 ./run.sh                        # = ExplainCases：列对号表 + 10 条案例 + 只能等 MySQL 的清单
 ./run.sh SlowSql                # Day 2：四条慢形状 before → after → 对症
+./run.sh BoardCheck             # Day 3：封板自检，35 条断言，任一条不成立即 exit=1
 ./run.sh day1.ExplainCases      # 全名写法
 ./run.sh day2.SlowSql           # 全名写法
+./run.sh day3.BoardCheck        # 全名写法
 ```
 
-快照 `day1-result.txt` / `day2-result.txt` 用直接 `java` 生成（`./run.sh` 会把两行 javac 提示也打进去）：
+快照 `day1-result.txt` / `day2-result.txt` / `day3-result.txt` 用直接 `java` 生成（`./run.sh` 会把两行 javac 提示也打进去）：
 
 ```bash
 java -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 \
      -cp "out;lib/*" com.newt.java48.w10.day1.ExplainCases
 java -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 \
      -cp "out;lib/*" com.newt.java48.w10.day2.SlowSql
+java -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 \
+     -cp "out;lib/*" com.newt.java48.w10.day3.BoardCheck
 ```
 
 ## 三、目录
@@ -43,11 +48,13 @@ w10-explain/
 ├── src/main/java/com/newt/java48/w10/
 │   ├── day1/ExplainCases.java      A 列对号表 / B 10 条案例 / C 只能等 MySQL 的清单
 │   ├── day2/SlowSql.java           四条慢形状：无索引 before → 建对症索引 → 对症处理 + 总账表
+│   ├── day3/BoardCheck.java        封板自检：35 条断言，任一条不成立即 exit=1
 │   └── support/
 │       ├── Db.java                 建库 / 灌数 / 解析 EXPLAIN ANALYZE / 按显示宽度排版（从 w09 拷，包名改 w10）
 │       └── Plan.java               一条计划的读数：访问路径 + scanCount + index sorted + direct lookup
 ├── day1-result.txt                 112 行，连跑两遍逐字一致
 ├── day2-result.txt                 128 行，连跑两遍逐字一致
+├── day3-result.txt                 92 行，35/35，exit=0，连跑两遍逐字一致
 ├── run.sh / run.bat
 └── sources.txt
 ```
@@ -180,7 +187,37 @@ MySQL 版全部写在 `w09-mysql-index/mysql-verify.sql` **第 11 段**（独立
 - `uid > 10` 建索引后预期 98901，实跑 99001（多 100）→ 换 `uid >= 11` 得 98901，才挖出「严格大于多扫边界组」。
 - H2 生成列索引：`code_u` 上的索引建成了，但 `UPPER(code) = '42'` 仍然 100001 —— 不会自动匹配，必须改写查询列。
 
-## 六、踩的坑 / 注意
+## 六、Day 3（2026-12-24）· 收尾封板（`BoardCheck`）
+
+### 35 条断言（四段）
+
+| 段 | 条数 | 内容 |
+| :--- | ---: | :--- |
+| S1 列对号 | 4 | 12 列顺序 + 老十列（去掉 `partitions`/`filtered`）；H2 有对应 5 列、待验 7 列；`Plan` 字段里没有估算类（只有三样读数）；两个索引都在时计划原文只有 `IX_UID`（没有候选索引） |
+| S2 10 条案例 | 11 | C1~C10 的 scanned / matched / 路径（100001·2·101·601·1001·100001·1113·10·33335·101）+ 一条「扫描 = 命中 + 1」对账 |
+| S3 四条慢形状 | 15 | S1 100001→99001→901；S2 100001→33335→101/33；S3 100001→100001→改写 2/1（生成列须改查 `code_u`；表达式索引抛 `SQLException`）；S4 100001→90010 + `index sorted`→游标 10/10 |
+| S4 边界现象 | 5 | `>10` 99001 vs `>=11` 98901、`>990` 1001 vs `>=991` 901、带 LIMIT 的 `>900` 110 vs `>=900` 10；OFFSET 0/10k/50k/90k → 10/10010/50010/90010；LIMIT 1 OFFSET 0 → 1、LIMIT 20 OFFSET 90000 → 90020 |
+
+实测 **35 / 35 通过**、`exit=0`、连跑两遍输出逐字一致；`day3-result.txt` 92 行；发车到跑完约 6 秒（6 个内存库）。
+
+**负向验证**：把 S2-2 的期望改坏（`p2.scan == 2` → `== 1`）单独编一份跑 →
+`34 / 35`、`exit=1`、打出封板失败提示，只有 S2-2 变红。
+
+```bash
+# 负向验证的要点：classpath 必须是 Windows 路径（cygpath -w），否则加载的还是 out/ 里的旧 class
+javac -encoding UTF-8 -cp "out;lib/*" -d "$(cygpath -w /tmp/neg-out)" /tmp/neg-src/.../BoardCheck.java
+java -cp "$(cygpath -w /tmp/neg-out);out;lib/*" com.newt.java48.w10.day3.BoardCheck
+```
+
+**断言里不写会抖的值**：`PRIMARY_KEY_5` 只打印不进断言；不钉计划文本的条件顺序；不钉毫秒；MySQL 的列一条都不进断言。
+
+**写断言时顺手补测的两个读数**：
+
+- `LIMIT 20 OFFSET 90000` → 90020、`LIMIT 1 OFFSET 0` → 1 —— `scan = OFFSET + LIMIT` 对任意 LIMIT 成立。
+- **`uid > 900` 不带 LIMIT 时与 `uid >= 900` 都是 10001**（前者命中 9900、多扫 uid=900 那一组 100 行；后者命中 10000，一多一少抵消）；
+  带 `ORDER BY uid LIMIT 10` 提前停才是 110 vs 10 —— 边界现象要连着写法一起说。
+
+## 七、踩的坑 / 注意
 
 1. **主键等值 H2 扫描数是 2 不是 1**：命中 1 行 + 末尾探测 1 次。第一版想写 1，跑出来才改成 2。
 2. **`PRIMARY_KEY_5` 是 H2 自动起的索引名**，不是 MySQL 的 `PRIMARY`；不进断言，只打印。
@@ -189,8 +226,9 @@ MySQL 版全部写在 `w09-mysql-index/mysql-verify.sql` **第 11 段**（独立
 4. 试连 MySQL 用的是只读 `SELECT VERSION();`，没动库。
 5. 排版只对表格按显示宽度补空格（中文占两格）；`SQL / MySQL / 读法` 那几行是自由格式，不靠对齐。
 
-## 七、待办
+## 八、待办
 
 - [ ] 拿到 MySQL 账号后先跑 `w09-mysql-index/mysql-verify.sql`（第 1~9 段 W09、第 10 段 Day 1 的 10 条案例、第 11 段 Day 2 的慢 SQL 对比），把真实 `EXPLAIN` 结果与 `day1-result.txt` / `day2-result.txt` 的 `[待验]` 逐条对，差异写回 W10 笔记。
-- [ ] Day 3：照 W09 写 `day3/BoardCheck`（列对号 + 10 条案例 + 四条慢形状 before/after + 边界现象），负向验证，封板 W10。
+- [x] Day 3：`day3/BoardCheck` 35 条断言 + 负向验证，W10 封板（2026-12-24）。
 - [ ] `lab/04-slow-sql-explain` 已删（W10 的 `w10-explain/` 就是它的用途）；`02-code/lab/` 还剩 6 个空目录，后续再定。
+- [ ] 下一步：W11 · MySQL 事务与锁（`w11-mysql-transaction-lock/` 从 `.gitkeep` 建；MySQL 仍 1045，开工先决定继续 H2 口径还是再试连）。

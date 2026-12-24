@@ -1,97 +1,95 @@
 ---
 title: 今天做什么
-date: 2026-12-21
-weekday: 周一
+date: 2026-12-24
+weekday: 周四
 milestone: M3 · 数据层
-task: W10 Day 2 — 自己制造慢 SQL + 建索引前后对比
+task: W10 Day 3 — 收尾封板（W10 封板）
 status: 已完成
 ---
 
-# 今天 · 2026-12-21（周一 · 第二个时间盒）· 已完成
+# 今天 · 2026-12-24（周四）· 已完成
 
-> MySQL 账号还是没到，继续 H2 口径：造 4 条「慢形状」的 SQL，
-> 每条只从「只有主键」的表起步，先量无索引时的扫描行数，
-> 再加对症索引、改写法、换游标，看扫描数到底变了多少。
+> 封板日：照 W09 的样子，把 Day 1 / Day 2 的结论写成断言 ——
+> 列对号 + 10 条案例 + 四条慢形状 before/after + 边界现象，写成 `day3/BoardCheck`，
+> 任一条不成立即 `exit=1`，再改坏一条做负向验证，证明断言真的会红。
 
 ## 一、先查的遗留
 
 | 检查项 | 结果 |
 | :--- | :--- |
-| w10 清空 `out/` 重编（4 个 java）+ `day1.ExplainCases` | ✅ exit=0，除头两行外与 `day1-result.txt` 逐字一致（110 行 + 头 2 行 = 112） |
-| 相邻工程 w09 重编 + `day1.PlanDump` / `day2.IndexShape` / `day3.BoardCheck` | ✅ 全 exit=0 |
-| 相邻工程 w08 重编 + 6 入口 | ✅ 全 exit=0（47 / 38 / 56 / 45 / 41 / 172 行） |
+| w10 清空 `out/` 重编（5 java / 7 class）+ `ExplainCases` / `SlowSql` | ✅ exit=0；去掉快照头两行后与 `day1-result.txt`（112 行）/ `day2-result.txt`（128 行）逐字一致 |
+| 相邻工程 w09 重编 + `day1.PlanDump` / `day2.IndexShape` / `day3.BoardCheck` | ✅ 全 exit=0（241 / 71 / 93 行） |
+| 相邻工程 w08 重编 + 6 入口 | ✅ 全 exit=0（47 / 38 / 45 / 56 / 172 / 41 行），`AsyncBoard` 20/20 |
 | 相邻工程 w07 `day5/BoardCheck` | ✅ 60/60 通过，`exit=0` |
-| `01-notes` 未勾项 | 只剩 W10 后两格「自己制造慢 SQL」「建索引前后对比」（= 今天的任务）+ W11/W12（未解锁）+ W08 故意不勾的一格 |
-| `02-code` 空目录 | 无新增；`lab/` 6 个规划目录仍空（01~03、05~07），待定 |
-| 中断的代码 | 无。本时间盒与上午 Day 1 是同一天，不涉及补课 |
-| MySQL | 上午刚只读试连过（空密码 + 4 个常见密码全 `1045`），本时间盒没再试；没重置库 |
+| `01-notes` 未勾项 | W10 七格已全勾；只剩 W08 故意不勾的一格（「接入自己的项目」）+ W11/W12 未解锁，无新遗留 |
+| `02-code` 空目录 | 无新增待开工目录；`lab/` 6 个规划目录（01~03、05~07）仍只有 `.gitkeep`，待定 |
+| 中断的代码 | 无。12-21 → 12-24 隔两天，按口径不补课，直接续 Day 3 |
+| MySQL | 本时间盒没再试连（12-21 试过，空密码 + 4 个常见密码全 `1045`）；没重置库 |
 
 ## 二、今天做的三件事
 
 | # | 做什么 | 产出 |
 | -: | :--- | :--- |
-| 1 | 写 `day2/SlowSql`：四条慢形状各开一个独立内存库（`w10slow1..4`），从「只有主键」起步；每条都是「无索引 before → 建对症索引 after → 对症处理」；末尾一张总账表 | `day2/SlowSql.java` + `day2-result.txt`（128 行，连跑两遍逐字一致） |
-| 2 | 把「MySQL 版怎么验」追加进 `w09-mysql-index/mysql-verify.sql` 第 11 段：另建独立表 `slow_t` 测 before/after + MySQL 8.0.13+ 函数索引 `((UPPER(code)))` `[待验]` | `mysql-verify.sql` 第 11 段 |
-| 3 | 同步 W10 笔记（Day 2 整节 7 小节 + 勾后两格 + 踩坑 +5 + 面试 +4 + 参考要点 Q4 + 打卡第二行）、`MySQL.md` 6 → 7 题、`w10-explain/README.md`、`today.md`、`MILESTONES.md` | 6 份文件 |
+| 1 | 写 `day3/BoardCheck`：四段 **35 条断言**，任一条不成立即 `exit=1`；实测 **35/35**、`exit=0`、连跑两遍逐字一致 | `day3/BoardCheck.java` + `day3-result.txt`（92 行） |
+| 2 | 负向验证：改坏 S2-2 的期望（`p2.scan == 2` → `== 1`），单独编一份跑 → `34/35`、`exit=1`，只有 S2-2 变红 | 失败记录（笔记 Day 3 §3、README §六） |
+| 3 | W10 封板同步：笔记 🟩 + Day 3 整节 5 小节 + 踩坑 +2（11 条）+ 面试 +3（19 条）+ 参考要点 Q5 + 打卡；`MySQL.md` 7 → 8 题（Q8）；`w10/README.md`、`PROGRESS.md` 10/48、`MILESTONES.md` | 6 份文件 |
 
-- 工程：`w10-explain` 共 4 个 java / 6 个 class（`SlowSql` 带内部类 `Step`）；无新增依赖，`lib/` 仍只有 `h2-2.2.224.jar`
-- 四条慢形状：S1 大范围（`uid > 10`）、S2 低选择性（`stat = 1`）、S3 函数包列（`UPPER(code) = '42'`）、S4 深分页（`OFFSET 90000`）
+- 工程：`w10-explain` 共 5 个 java / 7 个 class；无新增依赖，`lib/` 仍只有 `h2-2.2.224.jar`
+- 断言的分布：S1 列对号 4 / S2 10 条案例 11 / S3 四条慢形状 15 / S4 边界现象 5
 
 ## 三、今天的结论
 
-1. **加索引只对「等值 / 窄范围 / 排序 + LIMIT」管用。** 四条慢形状的「建索引后」扫描数：
-   S1 100001 → 99001（只省 1000 行）、S2 100001 → 33335（只缩到 1/3）、S3 100001 → 100001（失效，没变）、
-   S4 100001 → 90010（免排序了，但 OFFSET 还得数过去）。
+1. **35 条断言四段各钉一件事**（数字全是 H2 2.2.224 实测）：
 
-2. **对症之后的数字才是重点：**
-   - S1 缩窄 `uid >= 991` → 901 / 900（大范围要改范围宽度，不是加索引）；
-   - S2 配 `stat = 1 AND uid = 42`，两个索引都在时引擎选 `ix_uid` → 101 / 33；
-   - S3 改写成 `code = '42'` → 2 / 1（和 W09 的 2 / 1 对上）；H2 试建表达式索引直接语法报错，改用生成列 `code_u = UPPER(code)` + 索引也必须改写查 `code_u`（2 / 1），**原 SQL 不改照样 100001**；
-   - S4 游标 `WHERE uid >= 900 ORDER BY uid LIMIT 10` → 10 / 10；OFFSET 0 / 10000 / 50000 / 90000 → 扫描 10 / 10010 / 50010 / 90010，**索引省的是排序，不是 OFFSET**。
+   | 段 | 条数 | 钉住什么 |
+   | :--- | ---: | :--- |
+   | S1 列对号 | 4 | 12 列顺序 + 老十列；H2 有对应 5 列 / 待验 7 列；`Plan` 只有 `node/scan/indexSorted/directLookup/raw`（无估算字段）；两索引都在时计划原文只有 `IX_UID`、不出现 `IX_STAT` |
+   | S2 10 条案例 | 11 | 100001 / 2 / 101 / 601 / 1001 / 100001 / 1113 / 10（+`index sorted`）/ 33335 / 101，加一条「扫描 = 命中 + 1」对账（含两条全表都是 100001 = 10 万 + 1） |
+   | S3 四条慢形状 | 15 | 大范围 100001→99001→901；低选择性 100001→33335→101/33；函数包列 100001→100001→改写 2/1（生成列须改查 `code_u`，表达式索引抛 `SQLException`）；深分页 100001→90010→10 |
+   | S4 边界现象 | 5 | 严格大于多扫一整组（`>10` 99001 vs `>=11` 98901、`>990` 1001 vs `>=991` 901、带 LIMIT 的 `>900` 110 vs `>=900` 10，三处都差 100）；OFFSET 0/10k/50k/90k → 10/10010/50010/90010 |
 
-3. **顺手捡到两个 H2 的边界读数（都在同类现象上重复出现）：**
-   - **严格大于的边界多扫边界值一整组**：`uid > 10` 99001 vs `uid >= 11` 98901（差 100 = uid=10 那组）；`uid > 900` 110 vs `uid >= 900` 10；缩窄的 `uid > 990` 1001 vs `uid >= 991` 901。读数上等价于「把边界值那组也扫了」，机制未证实，MySQL 是否一样待验。
-   - **OFFSET 的扫描数是 `OFFSET + LIMIT`，没有 +1**（90010 不是 90011）：LIMIT 凑够就停，不走 W09 的末尾探测。
+2. **负向验证**：S2-2 改坏后 `34/35`、`exit=1`、打印「封板失败：1 条断言不成立」——
+   断言不是只会亮的装饰；换 H2 小版本时哪条数字过期了它会先响。
 
-4. **MySQL 该看哪一列（全部 `[待验]`，已进 `mysql-verify.sql` 第 11 段）：**
-   S1 看 `type`（ALL → range）、`key`、`possible_keys`（范围占 98.9% 时优化器可能放弃索引）；
-   S2 看 `type=ref` + `rows≈33333` 这种低选择性信号、`filtered`、`possible_keys` 两条里 `key` 选谁；
-   S3 看 `possible_keys / key / key_len=83`，函数索引后 `key=ix_slow_upper`；
-   S4 看 `Extra` 有没有 `Using filesort`，要看真实扫描用 `EXPLAIN ANALYZE` 或 `Handler_read_next` 增量。
+3. **写断言时顺手补测了两个读数**（都进了 S4）：
+   - `LIMIT 1 OFFSET 0` 扫 1、`LIMIT 20 OFFSET 90000` 扫 90020 —— `scan = OFFSET + LIMIT` 对任意 LIMIT 都成立，**没有 +1**（凑够就停，碰不到区间末尾那次探测）。
+   - **`uid > 900` 不带 LIMIT 时与 `>= 900` 都是 10001**：前者命中 9900、多扫了 uid=900 那一组 100 行（9900 + 100 + 1）；后者命中 10000（10000 + 1）—— 一多一少正好抵消。
+     带上 `ORDER BY uid LIMIT 10` 提前停，才拉开成 110 vs 10。**边界现象要连着写法一起说。**
+
+4. **口径照旧**：全部是 H2 2.2.224 实测；`possible_keys` / `key_len` / `ref` / `filtered` / 优化器是否放弃索引 一条都不进断言，仍在 `mysql-verify.sql`（11 段）等账号。
 
 ## 四、今天踩的坑
 
-- **深分页第一版写 `ORDER BY uid, id`**（想给并列一个稳定顺序）→ 加了 `ix_uid` 计划仍是 `T.tableScan` 100001，`index sorted` 没了。
-  多带一个 `id` 后排序键和索引顺序对不上；换成 `ORDER BY uid` 才走 `IX_UID` 90010 + `index sorted`。
-- **`CREATE INDEX ix_upper ON t(UPPER(code))` 在 H2 直接语法报错**（`expected "ASC, DESC, NULLS, ,, )"`）—— H2 2.2.224 没有函数索引；
-  改用生成列模拟后，**原 SQL 不改照样全表**（100001），必须改写成 `code_u = '42'` 才用上索引。
-- **预期 `uid > 10` 建索引后扫 98901，实跑 99001**（多 100）→ 换成 `uid >= 11` 才是 98901，才挖出「严格大于多扫边界组」的现象。
-- **`Db.rows()` 会把命中行全读一遍**：`uid > 10` 命中 98900 行，H2 内存里很快，但读数是「扫描 100001 / 命中 98900」这一层，与耗时无关。
-- 一个临时探针（`slowsql-probe/Probe.java`）用完即删，没留在工程里。
+- **S1-2 第一次跑出 34/35**：第一版自己加了个「脏标记」——「口径是待验、H2 那列却不是『无』就记一笔」，
+  可 `filtered` 本来就写了「matched / scan 粗算」。待验 ≠ H2 一点边都沾不上。去掉脏标记，改成两组集合精确比对才过。
+- **边界现象不能随手写**：探针里先写了不带 LIMIT 的 `uid > 900`，读出来 10001，跟 12-21 记的 110 对不上 ——
+  回头把 `ORDER BY uid LIMIT 10` 那一截补上才是 110。**复测旧读数前把 SQL 抄全**；断言照搬 `SlowSql` 的写法。
+- 探针临时目录 `/tmp/w10probe` 和负向验证的 `/tmp/neg-src`、`/tmp/neg-out` 用完即删，没留在工程里。
 
 ## 五、环境备忘
 
-- 跑今天：`cd 02-code/stage1-basics/w10-explain && ./run.sh SlowSql`（或 `./run.sh day2.SlowSql`）
-- 快照 `day2-result.txt` 由直接 `java` 生成（加 `-Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8`），前置头两行与 Day 1 一致
+- 跑今天：`cd 02-code/stage1-basics/w10-explain && ./run.sh BoardCheck`（或 `./run.sh day3.BoardCheck`）
+- 快照 `day3-result.txt` 由直接 `java` 生成（加 `-Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8`），头两行与 Day 1 / Day 2 一致
+- 负向验证：副本编到 `/tmp/neg-out`，`-cp` 与 `java -cp` 都要用 `cygpath -w` 转成 Windows 路径，`neg-out` 放 `out` 前面
 - 本机 MySQL 仍连不上；`lib/` 只有 `h2-2.2.224.jar`，W10 仍不起 Spring
 
 ---
 
 # 下一个时间盒（60 分钟）
 
-**W10 Day 3：收尾封板（W10 封板）**
+**W11 Day 1：MySQL 事务与锁 —— ACID + 隔离级别**
 
-> 照 W09 的样子，把 Day 1 / Day 2 的口述结论写成断言：列对号 + 10 条案例 + 四条慢形状 before/after；
-> 写成 `day3/BoardCheck`，任一条不成立即 `exit=1`，并做一次负向验证（改坏一条要能红）。
+> W07 从 Spring 注解那一侧看过事务（传播、回滚规则、`NESTED`）；W11 换到数据库这一侧：
+> 事务的四个特性各自靠什么保证、四个隔离级别各挡得住哪些现象、MVCC 到底让谁看见了哪个版本。
 
 | 时间 | 做什么 | 产出 |
 | -: | :--- | :--- |
-| 5 分钟 | 开工回归：w10 清空重编 + `ExplainCases` / `SlowSql`；w09、w08、w07 `BoardCheck` 各跑一遍 | 全 exit=0，无中断代码 |
-| 30 分钟 | 写 `day3/BoardCheck`：S1 列对号（12 列关键映射，如 `rows` 是估算、H2 只接住三样）；S2 10 条案例（101 / 2 / 601 / 1001 / 100001 / 1113 / 10 / 33335 / 101）；S3 四条慢形状 before/after（100001→99001 / 33335 / 100001 / 90010；对症 901 / 101 / 2 / 10）；S4 边界现象（`>` 与 `>=` 差 100；OFFSET 线性） | `day3/BoardCheck.java` + `day3-result.txt` |
-| 10 分钟 | 负向验证：改坏一条断言 → 要 `exit=1`（注意 Windows 版 Java 不认 `/tmp` 路径，用 `cygpath -w`）；断言里别放 `PRIMARY_KEY_5`、毫秒、会抖的东西 | 失败记录 |
-| 15 分钟 | W10 封板：笔记标 🟩 + 七格确认 + 一句话总结（留学员）；`PROGRESS.md` 10/48；`w10/README.md`、`MILESTONES.md`（W10 封板段 + M3 进展）、`today.md`（覆盖为下一个时间盒 = W11 Day 1 MySQL 事务与锁） | 笔记 + 计划 |
+| 5 分钟 | 开工回归：w10 三个入口（`ExplainCases` / `SlowSql` / `BoardCheck` 35/35）+ w09、w08、w07 `BoardCheck` | 全 exit=0，无中断代码 |
+| 10 分钟 | `w11-mysql-transaction-lock/` 从 `.gitkeep` 建工程（`lib/` 从 w10 拷 `h2-2.2.224.jar`，仍不起 Spring）；只读试连 MySQL（`SELECT VERSION();`）—— 仍 `1045` 就继续 H2 口径，**不重置库** | 工程 + 环境结论 |
+| 30 分钟 | ACID 四条各配一个最小实验（原子性：回滚后自己 / 新连接都看不见；持久性：提交后新连接看得见；隔离性：两条连接互不干扰；一致性：约束 / 业务规则）；再按 W11 的角度重做隔离级别：两个连接一写一读，看 MVCC 下「写的未提交、读的看到旧值」是什么样的读数 | `day1/` 两三个入口 + `day1-result.txt` |
+| 15 分钟 | 笔记 W11 第一天小节（勾 ACID / 隔离级别 / 脏读不可重复读幻读 对应格）+ `MySQL.md` +1 题 + `today.md`、`MILESTONES.md` | 笔记 + 题库 |
 
 > ⚠️ 提醒：
-> - `day3/BoardCheck` 的断言只钉「扫描数 / 命中数 / 访问路径不含全表 / index sorted 有无」，**不钉 `PRIMARY_KEY_5`**，不钉计划文本里的条件顺序（W09 Day 3 栽过）。
-> - S3 函数包列那条，断言要写清「H2 没有函数索引」这个口径，别把 MySQL 函数索引写进 H2 断言。
-> - W11 要开 MySQL 事务与锁，**本机 MySQL 仍 1045** —— 开工先决定继续 H2 还是再试连；H2 能验隔离级别（W07 已做过一版，需按 W11 计划重新对齐）。
+> - W07 在 H2 上的读数（RU 不降级能脏读、RR 快照挡不可重复读 / 幻读、**写偏斜四级全没挡**、RR/SER 写冲突报 `40001` 文案写 Deadlock）可以当对照，但 W11 的结论要自己重新出数，不能直接搬。
+> - DDL / 事务控制语句照旧用 `Db.open(name)` 独立内存库，每条实验一个库，别让前面的表污染后面的读数。
+> - 行锁 / 间隙锁那一格 H2 模拟不了 —— 到那一步先如实标「H2 验不了，等 MySQL」，别硬凑。

@@ -1,0 +1,92 @@
+==================== day3/BoardCheck ====================
+
+W10 封板自检 · H2 2.2.224（lib/ 只有这一个 jar）/ JDK 17.0.12
+35 条断言：列对号 4 / 10 条案例 11 / 四条慢形状 15 / 边界现象 5
+口径：全部是 H2 2.2.224 实测 scanCount / matched；MySQL 的列与优化器行为仍是 [待验]，不进断言
+
+=== S1 列对号 · 8.0 的 EXPLAIN 是 12 列，H2 只接得住其中三样的读数 ===
+    ✓ S1-1 12 列按 MySQL 8.0 的输出顺序；老十列 = 去掉 partitions / filtered 剩 10 列   共 12 列，老十列 10 列
+    ✓ S1-2 H2 有对应的只有 5 列（table / key 可对，type 粗对，rows 仅量级，Extra 部分可对）；其余 7 列待验   有对应=[Extra, key, rows, table, type] 待验=[filtered, id, key_len, partitions, possible_keys, ref, select_type]
+    ✓ S1-3 H2 只接住三样读数（node 路径 / scan 扫描数 / indexSorted 免排序），Plan 里没有任何估算字段；计划原文只有 scanCount: 101，没有 rows   Plan 字段=[node, scan, indexSorted, directLookup, raw] 原文含 scanCount:101=true 含 rows=false
+    ✓ S1-4 H2 没有「候选索引」这个概念：stat = 1 AND uid = 42 两个索引都在，计划原文只出现 IX_UID、不出现 IX_STAT（possible_keys 只能等 MySQL）   node=IX_UID: UID = 42 scan=101 原文含IX_STAT=false
+=== S2 10 条案例 · C1~C10 的 H2 实测读数（与 W09 Day 1 同一批数字） ===
+    ✓ S2-1  C1 全表 cc = 7：tableScan 扫 100001、命中 1000   node=T.tableScan scan=100001 matched=1000
+    ✓ S2-2  C2 主键等值 id = 42：不走全表、扫描 2、命中 1（主键索引也守「扫描 = 命中 + 1」；自动索引名只打印不进断言）   node=PRIMARY_KEY_5: ID = 42 scan=2 matched=1
+    ✓ S2-3  C3 二级等值 uid = 42：走 IX_UID 扫 101、命中 100   node=IX_UID: UID = 42 scan=101 matched=100
+    ✓ S2-4  C4 范围 BETWEEN 40 AND 45：走 IX_UID 扫 601、命中 600   node=IX_UID: UID >= 40 AND UID <= 45 scan=601 matched=600
+    ✓ S2-5  C5 跳列 a = 1 AND cc = 1：走 IX_ABC 扫 1001（与只用 a 一样）、命中 10（cc 只过滤不定位）   node=IX_ABC: A = 1 AND CC = 1 scan=1001 matched=10
+    ✓ S2-6  C6 函数包列 UPPER(code) = '42'：tableScan 扫 100001、命中 1   node=T.tableScan scan=100001 matched=1
+    ✓ S2-7  C7 前缀 LIKE code LIKE '42%'：走 IX_CODE 扫 1113、命中 1111（基本 1:1）   node=IX_CODE: CODE >= '42' AND CODE < '43' scan=1113 matched=1111
+    ✓ S2-8  C8 排序 + LIMIT：ORDER BY uid LIMIT 10 走 IX_UID 扫 10、命中 10，计划里 index sorted   node=IX_UID scan=10 matched=10 extra=index sorted
+    ✓ S2-9  C9 低选择性 stat = 1：走 IX_STAT 扫 33335、命中 33334（只缩到三分之一）   node=IX_STAT: STAT = 1 scan=33335 matched=33334
+    ✓ S2-10 C10 覆盖 SELECT uid WHERE uid = 42：走 IX_UID 扫 101、命中 100（与 C3 的 SELECT * 读数完全一样 —— H2 不数回表）   node=IX_UID: UID = 42 scan=101 matched=100
+    ✓ S2-11 对账：四条等值/范围都是「扫描 = 命中 + 1」（2/1、101/100、601/600、101/100）；两条全表都是 100001 = 10 万 + 1   C2=2/1 C3=101/100 C4=601/600 C10=101/100 C1=100001 C6=100001
+=== S3 四条慢形状 · 每条一个独立内存库，从「只有主键」起步：无索引 before → 建索引 after → 对症 ===
+    ✓ S3-1  大范围 before（无二级索引）：tableScan 扫 100001、命中 98900（占 98.9%）   node=T.tableScan scan=100001 matched=98900
+    ✓ S3-2  大范围 after（+ix_uid）：走 IX_UID 扫 99001、命中 98900 —— 只省 1000 行，几乎等于全表   node=IX_UID: UID > 10 scan=99001 matched=98900
+    ✓ S3-3  大范围 对症（缩窄到 uid >= 991）：走 IX_UID 扫 901、命中 900   node=IX_UID: UID >= 991 scan=901 matched=900
+    ✓ S3-4  低选择性 before（无二级索引）：tableScan 扫 100001、命中 33334   node=T.tableScan scan=100001 matched=33334
+    ✓ S3-5  低选择性 after（+ix_stat）：走 IX_STAT 扫 33335、命中 33334 —— 只缩到 1/3，救不了   node=IX_STAT: STAT = 1 scan=33335 matched=33334
+    ✓ S3-6  低选择性 对症（配高选择性条件，两个索引都在）：引擎选 IX_UID 扫 101、命中 33   node=IX_UID: UID = 42 scan=101 matched=33
+    ✓ S3-7  函数包列 before（无二级索引）：tableScan 扫 100001、命中 1   node=T.tableScan scan=100001 matched=1
+    ✓ S3-8  函数包列 after（+ix_code）：仍是 tableScan 100001 / 1 —— 索引在，但值对不上，等于没建   node=T.tableScan scan=100001 matched=1
+    ✓ S3-9  函数包列 对症一（改写 SQL，去掉函数）：code = '42' 走 IX_CODE 扫 2、命中 1（与 W09 的 2 / 1 对上）   node=IX_CODE: CODE = '42' scan=2 matched=1
+    ✓ S3-10 口径：H2 2.2.224 没有函数索引 —— CREATE INDEX ... ON t(UPPER(code)) 直接抛 SQLException（MySQL 8.0.13+ 的 ((UPPER(code))) 仍 [待验]，不进断言）   报错 -> Syntax error in SQL statement "CREATE INDEX ix_upper ON t(UPPER[*](code))"; expected "ASC, DESC, NULLS, ,, )"; SQL statement:
+    ✓ S3-11 生成列 + ix_code_u，原 SQL 不改：仍 tableScan 100001 / 1 —— H2 不会把 UPPER(code) 自动对到生成列上   node=T.tableScan scan=100001 matched=1
+    ✓ S3-12 生成列 对症（改查 code_u = '42'）：走 IX_CODE_U 扫 2、命中 1   node=IX_CODE_U: CODE_U = '42' scan=2 matched=1
+    ✓ S3-13 深分页 before（无二级索引）：tableScan 扫 100001、命中 10   node=T.tableScan scan=100001 matched=10
+    ✓ S3-14 深分页 after（+ix_uid）：走 IX_UID、index sorted 免排序了，但仍扫 90010 = OFFSET 90000 + LIMIT 10、命中 10   node=IX_UID scan=90010 matched=10 extra=index sorted
+    ✓ S3-15 深分页 对症（游标 WHERE uid >= 900 ORDER BY uid LIMIT 10）：走 IX_UID + index sorted 扫 10、命中 10   node=IX_UID: UID >= 900 scan=10 matched=10 extra=index sorted
+=== S4 边界现象 · 严格大于多扫边界一整组；OFFSET 系列 = OFFSET + LIMIT（没有 +1） ===
+    ✓ S4-1  uid > 10 扫 99001 vs uid >= 11 扫 98901：差 100 = uid=10 那一整组；两者命中都是 98900   gt=99001 ge=98901 diff=100 matched=98900
+    ✓ S4-2  缩窄那组再来一次：uid > 990 扫 1001 vs uid >= 991 扫 901，差 100；命中都是 900   gt=1001 ge=901 diff=100
+    ✓ S4-3  带 LIMIT 的边界：游标 uid > 900 扫 110 vs uid >= 900 扫 10，差 100；命中都是 10   gt=110 ge=10 diff=100
+    ✓ S4-4  OFFSET 0 / 10000 / 50000 / 90000 + LIMIT 10 → 扫描 10 / 10010 / 50010 / 90010：每档 = OFFSET + LIMIT，没有 +1；全程 IX_UID + index sorted   0->10 10000->10010 50000->50010 90000->90010
+    ✓ S4-5  规律换 LIMIT 也成立：LIMIT 1 OFFSET 0 扫 1；LIMIT 20 OFFSET 90000 扫 90020（都是 OFFSET + LIMIT，凑够就停）   limit1=1 limit20=90020
+
+──────── 封板清单 ────────
+  通过  S1-1 12 列按 MySQL 8.0 的输出顺序；老十列 = 去掉 partitions / filtered 剩 10 列   (共 12 列，老十列 10 列)
+  通过  S1-2 H2 有对应的只有 5 列（table / key 可对，type 粗对，rows 仅量级，Extra 部分可对）；其余 7 列待验   (有对应=[Extra, key, rows, table, type] 待验=[filtered, id, key_len, partitions, possible_keys, ref, select_type])
+  通过  S1-3 H2 只接住三样读数（node 路径 / scan 扫描数 / indexSorted 免排序），Plan 里没有任何估算字段；计划原文只有 scanCount: 101，没有 rows   (Plan 字段=[node, scan, indexSorted, directLookup, raw] 原文含 scanCount:101=true 含 rows=false)
+  通过  S1-4 H2 没有「候选索引」这个概念：stat = 1 AND uid = 42 两个索引都在，计划原文只出现 IX_UID、不出现 IX_STAT（possible_keys 只能等 MySQL）   (node=IX_UID: UID = 42 scan=101 原文含IX_STAT=false)
+  通过  S2-1  C1 全表 cc = 7：tableScan 扫 100001、命中 1000   (node=T.tableScan scan=100001 matched=1000)
+  通过  S2-2  C2 主键等值 id = 42：不走全表、扫描 2、命中 1（主键索引也守「扫描 = 命中 + 1」；自动索引名只打印不进断言）   (node=PRIMARY_KEY_5: ID = 42 scan=2 matched=1)
+  通过  S2-3  C3 二级等值 uid = 42：走 IX_UID 扫 101、命中 100   (node=IX_UID: UID = 42 scan=101 matched=100)
+  通过  S2-4  C4 范围 BETWEEN 40 AND 45：走 IX_UID 扫 601、命中 600   (node=IX_UID: UID >= 40 AND UID <= 45 scan=601 matched=600)
+  通过  S2-5  C5 跳列 a = 1 AND cc = 1：走 IX_ABC 扫 1001（与只用 a 一样）、命中 10（cc 只过滤不定位）   (node=IX_ABC: A = 1 AND CC = 1 scan=1001 matched=10)
+  通过  S2-6  C6 函数包列 UPPER(code) = '42'：tableScan 扫 100001、命中 1   (node=T.tableScan scan=100001 matched=1)
+  通过  S2-7  C7 前缀 LIKE code LIKE '42%'：走 IX_CODE 扫 1113、命中 1111（基本 1:1）   (node=IX_CODE: CODE >= '42' AND CODE < '43' scan=1113 matched=1111)
+  通过  S2-8  C8 排序 + LIMIT：ORDER BY uid LIMIT 10 走 IX_UID 扫 10、命中 10，计划里 index sorted   (node=IX_UID scan=10 matched=10 extra=index sorted)
+  通过  S2-9  C9 低选择性 stat = 1：走 IX_STAT 扫 33335、命中 33334（只缩到三分之一）   (node=IX_STAT: STAT = 1 scan=33335 matched=33334)
+  通过  S2-10 C10 覆盖 SELECT uid WHERE uid = 42：走 IX_UID 扫 101、命中 100（与 C3 的 SELECT * 读数完全一样 —— H2 不数回表）   (node=IX_UID: UID = 42 scan=101 matched=100)
+  通过  S2-11 对账：四条等值/范围都是「扫描 = 命中 + 1」（2/1、101/100、601/600、101/100）；两条全表都是 100001 = 10 万 + 1   (C2=2/1 C3=101/100 C4=601/600 C10=101/100 C1=100001 C6=100001)
+  通过  S3-1  大范围 before（无二级索引）：tableScan 扫 100001、命中 98900（占 98.9%）   (node=T.tableScan scan=100001 matched=98900)
+  通过  S3-2  大范围 after（+ix_uid）：走 IX_UID 扫 99001、命中 98900 —— 只省 1000 行，几乎等于全表   (node=IX_UID: UID > 10 scan=99001 matched=98900)
+  通过  S3-3  大范围 对症（缩窄到 uid >= 991）：走 IX_UID 扫 901、命中 900   (node=IX_UID: UID >= 991 scan=901 matched=900)
+  通过  S3-4  低选择性 before（无二级索引）：tableScan 扫 100001、命中 33334   (node=T.tableScan scan=100001 matched=33334)
+  通过  S3-5  低选择性 after（+ix_stat）：走 IX_STAT 扫 33335、命中 33334 —— 只缩到 1/3，救不了   (node=IX_STAT: STAT = 1 scan=33335 matched=33334)
+  通过  S3-6  低选择性 对症（配高选择性条件，两个索引都在）：引擎选 IX_UID 扫 101、命中 33   (node=IX_UID: UID = 42 scan=101 matched=33)
+  通过  S3-7  函数包列 before（无二级索引）：tableScan 扫 100001、命中 1   (node=T.tableScan scan=100001 matched=1)
+  通过  S3-8  函数包列 after（+ix_code）：仍是 tableScan 100001 / 1 —— 索引在，但值对不上，等于没建   (node=T.tableScan scan=100001 matched=1)
+  通过  S3-9  函数包列 对症一（改写 SQL，去掉函数）：code = '42' 走 IX_CODE 扫 2、命中 1（与 W09 的 2 / 1 对上）   (node=IX_CODE: CODE = '42' scan=2 matched=1)
+  通过  S3-10 口径：H2 2.2.224 没有函数索引 —— CREATE INDEX ... ON t(UPPER(code)) 直接抛 SQLException（MySQL 8.0.13+ 的 ((UPPER(code))) 仍 [待验]，不进断言）   (报错 -> Syntax error in SQL statement "CREATE INDEX ix_upper ON t(UPPER[*](code))"; expected "ASC, DESC, NULLS, ,, )"; SQL statement:)
+  通过  S3-11 生成列 + ix_code_u，原 SQL 不改：仍 tableScan 100001 / 1 —— H2 不会把 UPPER(code) 自动对到生成列上   (node=T.tableScan scan=100001 matched=1)
+  通过  S3-12 生成列 对症（改查 code_u = '42'）：走 IX_CODE_U 扫 2、命中 1   (node=IX_CODE_U: CODE_U = '42' scan=2 matched=1)
+  通过  S3-13 深分页 before（无二级索引）：tableScan 扫 100001、命中 10   (node=T.tableScan scan=100001 matched=10)
+  通过  S3-14 深分页 after（+ix_uid）：走 IX_UID、index sorted 免排序了，但仍扫 90010 = OFFSET 90000 + LIMIT 10、命中 10   (node=IX_UID scan=90010 matched=10 extra=index sorted)
+  通过  S3-15 深分页 对症（游标 WHERE uid >= 900 ORDER BY uid LIMIT 10）：走 IX_UID + index sorted 扫 10、命中 10   (node=IX_UID: UID >= 900 scan=10 matched=10 extra=index sorted)
+  通过  S4-1  uid > 10 扫 99001 vs uid >= 11 扫 98901：差 100 = uid=10 那一整组；两者命中都是 98900   (gt=99001 ge=98901 diff=100 matched=98900)
+  通过  S4-2  缩窄那组再来一次：uid > 990 扫 1001 vs uid >= 991 扫 901，差 100；命中都是 900   (gt=1001 ge=901 diff=100)
+  通过  S4-3  带 LIMIT 的边界：游标 uid > 900 扫 110 vs uid >= 900 扫 10，差 100；命中都是 10   (gt=110 ge=10 diff=100)
+  通过  S4-4  OFFSET 0 / 10000 / 50000 / 90000 + LIMIT 10 → 扫描 10 / 10010 / 50010 / 90010：每档 = OFFSET + LIMIT，没有 +1；全程 IX_UID + index sorted   (0->10 10000->10010 50000->50010 90000->90010)
+  通过  S4-5  规律换 LIMIT 也成立：LIMIT 1 OFFSET 0 扫 1；LIMIT 20 OFFSET 90000 扫 90020（都是 OFFSET + LIMIT，凑够就停）   (limit1=1 limit20=90020)
+
+  35 / 35 条通过
+
+  四段读下来其实只有三句话：
+  1) EXPLAIN 的 12 列里，H2 只有三样读数能对上（路径 / 扫描数 / 是否免排序），
+     rows 是估算、possible_keys 是候选、key_len 是字节数 —— 这七列只能等 MySQL。
+  2) 加索引只对「等值 / 窄范围 / 排序 + LIMIT」管用；大范围只省 1000 行、低选择性只缩到 1/3、
+     函数包列直接失效、深分页免了排序却仍要数到 OFFSET + LIMIT。
+  3) 两个边界：严格大于总比 >= 多扫边界值一整组（差 100）；OFFSET 的扫描数是 OFFSET + LIMIT，没有 +1。
+  最后一条口径别忘：以上全部是 H2 2.2.224 实测；MySQL 的列与优化器行为仍是 [待验]，等账号再对。
