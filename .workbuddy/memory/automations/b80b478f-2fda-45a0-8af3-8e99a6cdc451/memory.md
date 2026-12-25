@@ -639,3 +639,21 @@
 - 下次起点：**W11 Day 1 = MySQL 事务与锁（ACID + 隔离级别）**：`w11-mysql-transaction-lock/` 从 `.gitkeep` 建，`lib/` 从 w10 拷 h2；
   开工先只读试连 MySQL（仍 1045 就继续 H2、不重置）；W07 的 H2 隔离级别读数可对照但 W11 结论要重新出数；行锁/间隙锁 H2 验不了要如实标待 MySQL。
 - 本次坑：S1-2 第一版自己加的「脏标记」把 `filtered` 判失败（待验 ≠ H2 没对应）→ 改集合精确比对；复测旧读数前要把 SQL 抄全（`ORDER BY ... LIMIT` 那一截）。
+
+## 2026-12-25（第三十六次执行 · W11 Day 1 ACID + 隔离级别 + MVCC）
+- 开工回归：w10 清空重编（5 java / 7 class，major 61）+ 三入口与快照逐字一致（`BoardCheck` 35/35）；w09 三入口 exit=0（34/34）；
+  w08 六入口 exit=0（`AsyncBoard` 20/20）；w07 `BoardCheck` 60/60。`01-notes` 未勾项只剩 W08 故意 + W11 六格（今日任务）；
+  `02-code` 无其它空目录 → **无中断代码、无遗留需补**。12-24 → 12-25 连续，不涉及补课。
+- 只读试连 MySQL 仍全 1045（空密码 + root/123456/mysql/1234/password，8.0.41），没重置 → 继续 H2 2.2.224 口径。
+- 推进 W11 Day 1：`w11-mysql-transaction-lock/` 从 `.gitkeep` 建工程（lib/ 从 w10 拷 h2 一个 jar）；
+  `support/Db` + `day1/{AcidFour,IsolationView,MvccProbe}`，4 java / 5 class；`day1-result.txt` **177 行**、两遍逐字一致。
+  结论：ACID 四实验（回滚 2 写→0 留；CHECK 23513 / 主键 23505；未提交读旧值；提交后跨连接可见）；
+  四级别 × 三现象矩阵（RU 脏读 999→1000；RU/RC 不可重复读 1000→555；RU/RC 幻读 2→3；RR/SER 全挡=快照实现）；
+  MVCC（提交后 RC 1100 / RR 1000 两版本并存；写者 777 未提交时普通 SELECT 1000 不等锁、UPDATE 同行 / FOR UPDATE 等 500ms 报 50200、改另一行成功；
+  RR 快照定在第一条读：c1 未读时 c2 提交 444 → 首读 444；丢失更新 RC 1100、RR/SER 40001 文案 Deadlock detected 实为快照写冲突）。
+- 同步：W11 笔记（🟨 + 勾 3 格 + Day 1 整节 5 小节 + 踩坑 6 + 面试 13 + 参考要点 Q1~Q3 + 打卡 12-25）、`MySQL.md` 8 → **9 题**、
+  工程 README、`today.md`（12-25 + 下一时间盒 W11 Day 2）、`MILESTONES.md`（进展行 + Day 1 段 + M3 + 下一步）、`MEMORY.md`、`2026-12-25.md`。
+- 下次起点：**W11 Day 2 = MVCC 再深一层 + 行锁 / 间隙锁**（H2 能验的验；InnoDB 行锁 / 间隙锁写验证清单标 `[待验]`，不拿 H2 锁文案推）；
+  MVCC 格可勾，行锁 / 间隙锁不勾；`PROGRESS.md` 仍 10/48（W11 未封板）。
+- 本次坑：`Db.err` 带 `SQL statement` 把表撑到 300 多字符宽 → 截断；H2 40001 文案 Deadlock 实为快照写冲突；
+  `setAutoCommit(false)` 不定快照（首读才定）；`SELECT ... FOR UPDATE` H2 支持且要锁；`run.sh` sed 只改了 `w10.` 漏改 `w10/` 路径 → 短名找不到，已修。

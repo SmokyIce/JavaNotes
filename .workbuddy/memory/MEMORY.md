@@ -8,19 +8,18 @@
 
 **三条规则**：① 60 分钟产出「知识点 / 代码 / 笔记」任意两样即算数，只有「没打开 IDE」才算失败；② **取消补课**，断档后从当天该做的那一小步接着走；③ 只细化当前与下一个里程碑。
 
-## 当前状态（2026-12-24）
+## 当前状态（2026-12-25）
 
-M0 封板 10-27 → M1 封板 11-20 → M2 封板 12-10 → W09 封板 12-18（34/34）→ **W10 封板 12-24（35/35）**。M3 数据层进行中，**下一步 W11 MySQL 事务与锁**。
+M0 封板 10-27 → M1 封板 11-20 → M2 封板 12-10 → W09 封板 12-18（34/34）→ W10 封板 12-24（35/35）→ **W11 Day 1 完成 12-25（进行中）**。M3 数据层进行中。
 
-- **W10 三个时间盒全完（12-21 ×2、12-24）**，`w10-explain/` 5 java / 7 class，`lib/` 只有 `h2-2.2.224.jar`（不起 Spring）。
-  - Day 1 `day1/ExplainCases`：12 列对号 / 10 条案例 C1~C10 / 只能等 MySQL 的清单 6 条；`day1-result.txt` 112 行。
-  - Day 2 `day2/SlowSql`：四条慢形状各自独立内存库 `w10slow1..4`，从只有主键起步；`day2-result.txt` 128 行。
-  - Day 3 **`day3/BoardCheck` 35 条断言**（S1 列对号 4 / S2 10 案例 11 / S3 慢形状 15 / S4 边界 5），实测 **35/35、exit=0、连跑两遍逐字一致**；`day3-result.txt` 92 行；负向验证改坏 S2-2（`p2.scan == 2`→`1`）→ **34/35、exit=1**（`neg-src` 副本 + `cygpath -w`）。
-  - `PROGRESS.md` **10/48**；W10 七格全勾、笔记 🟩；一句话总结**按 today.md 要求留学员**（W07~W09 封板时是填了，W10 这格空着）。
-  - 新读数（Day 3 顺手验的）：**`LIMIT 20 OFFSET 90000` → 90020、`LIMIT 1 OFFSET 0` → 1**（`scan = OFFSET + LIMIT` 对任意 LIMIT 成立）；**`uid > 900` 不带 LIMIT 时与 `uid >= 900` 都是 10001**（前者命中 9900、后者 10000，差值恰好抵消）→ 边界现象只在「扫进区间末尾 / 提前停」的写法里显出来，带 `ORDER BY uid LIMIT 10` 才是 110 vs 10。
-- **下一步：W11 Day 1 = MySQL 事务与锁**（`w11-mysql-transaction-lock/` 从 `.gitkeep` 建；七格：ACID / 隔离级别 / MVCC / 脏读·不可重复读·幻读 / 行锁 / 间隙锁；MySQL 仍 1045 → 开工先决定继续 H2 还是再试连；W07 已做过一版 H2 隔离级别实验，可复用思路但不能直接当 W11 结论）。
-- **MySQL 装了但进不去**：`E:\MySQL\MySQL Server 8.0`，3306 在听，root 密码未知（全 `1045`）。**别重置**。MySQL 版验证脚本 `w09-mysql-index/mysql-verify.sql`（**11 段**：W09 九段 + W10 Day 1 + Day 2），等账号。
-- 题库：Java基础 24 / Java并发 12 / Spring **35** / MySQL **8**。
+- **W10 已封板（12-24）**：`w10-explain/` 5 java / 7 class，`lib/` 只有 h2（不起 Spring）；`ExplainCases` 12 列对号 / 10 案例 / 只能等 MySQL 清单 6 条；`SlowSql` 四条慢形状（`day1-result.txt` 112 行、`day2-result.txt` 128 行）；`day3/BoardCheck` **35 条断言 35/35**、负向改坏 S2-2 → 34/35、exit=1。`PROGRESS.md` **10/48**；W10 七格全勾、🟩；一句话总结按 today.md 留学员。
+- **W11 Day 1 完成（12-25，进行中）**：`w11-mysql-transaction-lock/` 从 `.gitkeep` 建，4 java / 5 class，`lib/` 仍只有 `h2-2.2.224.jar`（不起 Spring）；`support/Db`（开库 / 设级别 / account 带 `CHECK (balance >= 0)` / 报错截断 / 排版）；`day1-result.txt` **177 行**（连跑两遍逐字一致）。三格已勾：ACID / 隔离级别 / 脏读·不可重复读·幻读；**MVCC / 行锁 / 间隙锁未勾**。
+  - `day1/AcidFour`：原子性 2 条写回滚 → 0 条留（事务内自己读 700/900、旁观 1000/1000；回滚后都 1000/1000；提交后都 700/900）；一致性 转账总额 2000、`balance=-1` 23513、重复主键 23505；隔离性 未提交 1000 → 提交后 800、最终 800/1200；持久性 提交 888 关连接新连接仍 888、回滚 111 不留、autocommit 222 可见（内存库只到「跨连接可见」，掉电持久待 MySQL）。
+  - `day1/IsolationView`：H2 默认 2（RC）、设 RU 读回 1；矩阵：脏读 RU 发生（999→1000）其余挡；不可重复读 RU/RC 发生（1000→555）；幻读 RU/RC 发生（2→3）；RR/SER 三样全挡（快照实现挡幻读，MySQL 间隙锁机制不同 `[待验]`）。
+  - `day1/MvccProbe`：两版本并存（提交前都 1000；提交后 RC/旁观 1100、RR 1000，RR commit 后才 1100）；写者持 777 未提交时普通 SELECT 读 1000 不等锁，UPDATE 同行 / `SELECT ... FOR UPDATE` 等 500ms 报 **50200**，改另一行成功提交 → 写只挡写同行与当前读；RR 快照定在**第一条读**（c1 未读时 c2 提交 444 → 首读 444；再提交 333 仍 444；自己 commit 后才 333）；丢失更新 RC 覆盖成 1100，RR/SER 报 **40001**（文案 Deadlock detected，实为快照写冲突）留 555。
+- **下一步：W11 Day 2 = MVCC 再深一层 + 行锁 / 间隙锁**（H2 能验的验；InnoDB 行锁 / 间隙锁写验证清单标 `[待验]`，不拿 H2 锁报错文案下结论）。
+- **MySQL 装了但进不去**：`E:\MySQL\MySQL Server 8.0`（8.0.41），3306 在听，root 未知（空密码 + root/123456/mysql/1234/password 全 1045）。**别重置**。`w09-mysql-index/mysql-verify.sql` 11 段等账号。
+- 题库：Java基础 24 / Java并发 12 / Spring **35** / MySQL **9**。
 - 待办：`pom.xml` 未用 mvn 验证（本机无 Maven）；`readOnly` 只对 H2 成立；`02-code/lab/` 剩 6 个空规划目录待定；覆盖索引 / 回表收益只推算（400 vs 0）。
 
 ## 目录职责
@@ -46,7 +45,7 @@ M0 封板 10-27 → M1 封板 11-20 → M2 封板 12-10 → W09 封板 12-18（3
 - W07/W08 `lib/`（11 个）：上面 8 个 + `spring-tx` + `spring-jdbc` + `h2-2.2.224`；W08 Day 3 起 12 个（+ `spring-web-5.3.39`，`RequestContextHolder` 在里面，不必引 servlet-api）
 - **Spring 5 用 `javax.*`，6 才用 `jakarta.*`**（下错包不报错，注解静默不执行）；手写 CGLIB 包名是 `org.springframework.cglib`
 - H2：W07 `mem:txdb`、W08 `mem:asyncdb`，都带 `DB_CLOSE_DELAY=-1`；`DriverManagerDataSource` 每次新开连接
-- W09/W10 只有 `h2-2.2.224.jar` 一个 jar，不起 Spring；sources jar 按需下到 `/tmp/ssrc`
+- W09/W10/W11 只有 `h2-2.2.224.jar` 一个 jar，不起 Spring；sources jar 按需下到 `/tmp/ssrc`
 
 ## 实测结论（按周，全文见各周笔记）
 
@@ -60,6 +59,8 @@ M0 封板 10-27 → M1 封板 11-20 → M2 封板 12-10 → W09 封板 12-18（3
 - **W08 异步**：判据只有「方法体在哪个线程」；配了池 ≠ 池生效（多个 TaskExecutor 无 @Primary/不叫 taskExecutor → 静默回落 SimpleAsyncTaskExecutor）；子线程 active=false 看不见外层未提交行；`@Async`+`@Transactional` 同方法 → 异步在外、事务在内；void 异常只进一条 ERROR；InheritableThreadLocal 池复用读脏值；`TaskDecorator` 靠 `ThreadPoolTaskExecutor.initializeExecutor:252-272`；封板 20/20。
 - **W09 索引（H2 2.2.224）**：`uid=42` 100001→101，**扫描 = 命中 + 1**；`ORDER BY uid LIMIT 10` 扫 10 + `index sorted`；`(a,b,cc)` 七种 WHERE 2/101/1001；四种失效全 100001；树高 2/3/4/4，每页 24~40 条、扇出 25；主表 key=主键值 value=整行，二级索引 key=索引列+rowid value=NULL；回表=`dataMap.get(rowid)`；400 vs 0 是推算不与 101 同表；封板 34/34。
 - **W10 EXPLAIN（12-24 封板，H2 实测 + MySQL 待验）**：8.0 的 EXPLAIN 是 **12 列**（老十列 + `partitions`/`filtered`）；H2 只有 5 列有对应（table/key 可对、type 粗对、rows 仅量级、Extra 部分可对），7 列待验（id/select_type/partitions/possible_keys/key_len/ref/filtered）；`Plan` 字段只有 `node/scan/indexSorted/directLookup/raw`，无估算字段；H2 计划原文只有 `scanCount:`、无 `rows`；两个索引都在时原文只出现被选中的 `IX_UID`，不出现 `IX_STAT`（无候选索引概念）。10 案例：C1 100001/1000、C2 主键（`PRIMARY_KEY_5`，名字不进断言）2/1、C3 101/100、C4 601/600、C5 1001/10、C6 100001/1、C7 1113/1111、C8 10/10 + index sorted、C9 33335/33334、C10 101/100。四慢形状 before→建索引→对症：S1 100001→99001→901、S2 100001→33335→101/33、S3 100001→100001（失效）→改写 2/1 / 生成列 `code_u` 且必须改查（H2 无函数索引，表达式索引直接 SQLException）、S4 100001→90010 + index sorted→游标 10/10；OFFSET 0/10k/50k/90k → 10/10010/50010/90010（= OFFSET + LIMIT，无 +1；LIMIT 20 OFFSET 90000 → 90020）；严格大于多扫边界一整组（`>10` 99001 vs `>=11` 98901，`>990` 1001 vs `>=991` 901，带 LIMIT 10 的 `>900` 110 vs `>=900` 10）；**不带 LIMIT 的 `>900` 与 `>=900` 都是 10001**（边界现象要「提前停 / 扫到区间末」的写法才显出来）。
+
+- **W11 事务（12-25 Day 1，H2 2.2.224 实测 + MySQL 待验）**：ACID 四个最小实验（回滚 2 写→0 留；CHECK 23513 / 主键 23505；未提交别人读旧值；提交后跨连接可见，内存库不验掉电）。四级别 × 三现象：RU 脏读 999→1000、RU/RC 不可重复读 1000→555、RU/RC 幻读 2→3；RC 起挡脏读、RR/SER 三样全挡（H2 快照实现；MySQL InnoDB RR 靠间隙锁，待验）。MVCC：提交前都读 1000，提交后 RC/旁观 1100、RR 仍 1000（RR commit 后才 1100）；写者未提交 777 时普通 SELECT 读 1000 不等锁，写同行 / `FOR UPDATE` 等锁 500ms 报 50200，改另一行成功 → 写只挡写同行与当前读；RR 快照定在第一条读（c1 未读时 c2 提交 444 → 首读 444）；丢失更新 RC 覆盖 1100、RR/SER 40001（H2 文案写 Deadlock detected，实为快照写冲突）留 555。
 
 ## 工作方式的硬教训
 
