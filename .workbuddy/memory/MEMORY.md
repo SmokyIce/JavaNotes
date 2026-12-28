@@ -8,18 +8,21 @@
 
 **三条规则**：① 60 分钟产出「知识点 / 代码 / 笔记」任意两样即算数，只有「没打开 IDE」才算失败；② **取消补课**，断档后从当天该做的那一小步接着走；③ 只细化当前与下一个里程碑。
 
-## 当前状态（2026-12-25）
+## 当前状态（2026-12-28）
 
-M0 封板 10-27 → M1 封板 11-20 → M2 封板 12-10 → W09 封板 12-18（34/34）→ W10 封板 12-24（35/35）→ **W11 Day 1 完成 12-25（进行中）**。M3 数据层进行中。
+M0 封板 10-27 → M1 封板 11-20 → M2 封板 12-10 → W09 封板 12-18（34/34）→ W10 封板 12-24（35/35）→ **W11 Day 1 完成 12-25、Day 2 完成 12-28（进行中，4/6 格）**。M3 数据层进行中。
 
 - **W10 已封板（12-24）**：`w10-explain/` 5 java / 7 class，`lib/` 只有 h2（不起 Spring）；`ExplainCases` 12 列对号 / 10 案例 / 只能等 MySQL 清单 6 条；`SlowSql` 四条慢形状（`day1-result.txt` 112 行、`day2-result.txt` 128 行）；`day3/BoardCheck` **35 条断言 35/35**、负向改坏 S2-2 → 34/35、exit=1。`PROGRESS.md` **10/48**；W10 七格全勾、🟩；一句话总结按 today.md 留学员。
-- **W11 Day 1 完成（12-25，进行中）**：`w11-mysql-transaction-lock/` 从 `.gitkeep` 建，4 java / 5 class，`lib/` 仍只有 `h2-2.2.224.jar`（不起 Spring）；`support/Db`（开库 / 设级别 / account 带 `CHECK (balance >= 0)` / 报错截断 / 排版）；`day1-result.txt` **177 行**（连跑两遍逐字一致）。三格已勾：ACID / 隔离级别 / 脏读·不可重复读·幻读；**MVCC / 行锁 / 间隙锁未勾**。
+- **W11 Day 1 完成（12-25）**：`w11-mysql-transaction-lock/` 从 `.gitkeep` 建，`lib/` 仍只有 `h2-2.2.224.jar`（不起 Spring）；`support/Db`（开库 / 设级别 / account 带 `CHECK (balance >= 0)` / 报错截断 / 排版）；`day1-result.txt` **177 行**（连跑两遍逐字一致）。
   - `day1/AcidFour`：原子性 2 条写回滚 → 0 条留（事务内自己读 700/900、旁观 1000/1000；回滚后都 1000/1000；提交后都 700/900）；一致性 转账总额 2000、`balance=-1` 23513、重复主键 23505；隔离性 未提交 1000 → 提交后 800、最终 800/1200；持久性 提交 888 关连接新连接仍 888、回滚 111 不留、autocommit 222 可见（内存库只到「跨连接可见」，掉电持久待 MySQL）。
   - `day1/IsolationView`：H2 默认 2（RC）、设 RU 读回 1；矩阵：脏读 RU 发生（999→1000）其余挡；不可重复读 RU/RC 发生（1000→555）；幻读 RU/RC 发生（2→3）；RR/SER 三样全挡（快照实现挡幻读，MySQL 间隙锁机制不同 `[待验]`）。
   - `day1/MvccProbe`：两版本并存（提交前都 1000；提交后 RC/旁观 1100、RR 1000，RR commit 后才 1100）；写者持 777 未提交时普通 SELECT 读 1000 不等锁，UPDATE 同行 / `SELECT ... FOR UPDATE` 等 500ms 报 **50200**，改另一行成功提交 → 写只挡写同行与当前读；RR 快照定在**第一条读**（c1 未读时 c2 提交 444 → 首读 444；再提交 333 仍 444；自己 commit 后才 333）；丢失更新 RC 覆盖成 1100，RR/SER 报 **40001**（文案 Deadlock detected，实为快照写冲突）留 555。
-- **下一步：W11 Day 2 = MVCC 再深一层 + 行锁 / 间隙锁**（H2 能验的验；InnoDB 行锁 / 间隙锁写验证清单标 `[待验]`，不拿 H2 锁报错文案下结论）。
-- **MySQL 装了但进不去**：`E:\MySQL\MySQL Server 8.0`（8.0.41），3306 在听，root 未知（空密码 + root/123456/mysql/1234/password 全 1045）。**别重置**。`w09-mysql-index/mysql-verify.sql` 11 段等账号。
-- 题库：Java基础 24 / Java并发 12 / Spring **35** / MySQL **9**。
+- **W11 Day 2 完成（12-28，进行中）**：工程 **6 java / 7 class**；新增 `day2/{MvccDeeper,LockScope}` + `day2-result.txt` **136 行**（两遍一致，D 段两线程连跑 5 遍一致）+ `mysql-verify.sql`（10 段两会话 `[待验]`）。**4/6 格已勾（本次勾 MVCC）；行锁 / 间隙锁 不勾（等 MySQL）**。
+  - `MvccDeeper`：A 三个视角（自改 id2=800 读到 800、w 提交 id1=555 仍读 1000；**ROLLBACK 后下一条 SELECT 是新事务，读 555/1000**）；B 当前读撞快照（RR 首读 1000 → w 提交 555 → 普通 SELECT 1000 → `FOR UPDATE` 报 **40001**（快照写冲突、非互等、非超时）→ 之后仍 1000、commit 成功、commit 后 555；RC 同句 555）；C 写冲突按行（RR 下 w 改 id2 时 c1 写 id1 成功 1100/555；w 改 id1 时 c1 写 id1 报 40001 留 555；RC 同交错 1100）；D **快照由第一条 SQL 定（写也算）**：先 UPDATE id2=800、w 提交 555、首次 SELECT 读 id1 仍 1000、commit 后 555（修正 Day 1「第一条读」说法；`setAutoCommit(false)` 不算）。
+  - `LockScope`：A 锁行不锁列（c1 改 id1.balance 未提交，c2 改 id1.owner 也 50200；改 id2 成功）；B 没有间隙锁（范围当前读 / 范围写未提交时 c2 `INSERT id=3=500` 成功，改已有 id2 才 50200）；C 同主键插入先等锁（50200，文案 `{0}`）后判唯一（前一个回滚 → 成功；前一个提交 → 23505）；D 真互等死锁（两线程各持一行互要对方，后发起那条 40001 Deadlock detected 整笔回滚、id2=800 也没了；先发起提交后 700/701）。
+- **下一步：W11 Day 3 = 收尾封板**（`day3/BoardCheck` 只钉稳定读数 + 负向验证 + 笔记 🟩 + `PROGRESS.md` 11/48 + `MySQL.md` Q11；行锁 / 间隙锁两格仍不勾，等 MySQL 账号跑 `mysql-verify.sql`）。
+- **MySQL 装了但进不去**：`E:\MySQL\MySQL Server 8.0`（8.0.41），3306 在听，root 未知（空密码 + root/123456/mysql/1234/password 全 1045）。**别重置**。`w09-mysql-index/mysql-verify.sql` 11 段 + `w11-mysql-transaction-lock/mysql-verify.sql` 10 段等账号。
+- 题库：Java基础 24 / Java并发 12 / Spring **35** / MySQL **10**。
 - 待办：`pom.xml` 未用 mvn 验证（本机无 Maven）；`readOnly` 只对 H2 成立；`02-code/lab/` 剩 6 个空规划目录待定；覆盖索引 / 回表收益只推算（400 vs 0）。
 
 ## 目录职责
@@ -61,6 +64,7 @@ M0 封板 10-27 → M1 封板 11-20 → M2 封板 12-10 → W09 封板 12-18（3
 - **W10 EXPLAIN（12-24 封板，H2 实测 + MySQL 待验）**：8.0 的 EXPLAIN 是 **12 列**（老十列 + `partitions`/`filtered`）；H2 只有 5 列有对应（table/key 可对、type 粗对、rows 仅量级、Extra 部分可对），7 列待验（id/select_type/partitions/possible_keys/key_len/ref/filtered）；`Plan` 字段只有 `node/scan/indexSorted/directLookup/raw`，无估算字段；H2 计划原文只有 `scanCount:`、无 `rows`；两个索引都在时原文只出现被选中的 `IX_UID`，不出现 `IX_STAT`（无候选索引概念）。10 案例：C1 100001/1000、C2 主键（`PRIMARY_KEY_5`，名字不进断言）2/1、C3 101/100、C4 601/600、C5 1001/10、C6 100001/1、C7 1113/1111、C8 10/10 + index sorted、C9 33335/33334、C10 101/100。四慢形状 before→建索引→对症：S1 100001→99001→901、S2 100001→33335→101/33、S3 100001→100001（失效）→改写 2/1 / 生成列 `code_u` 且必须改查（H2 无函数索引，表达式索引直接 SQLException）、S4 100001→90010 + index sorted→游标 10/10；OFFSET 0/10k/50k/90k → 10/10010/50010/90010（= OFFSET + LIMIT，无 +1；LIMIT 20 OFFSET 90000 → 90020）；严格大于多扫边界一整组（`>10` 99001 vs `>=11` 98901，`>990` 1001 vs `>=991` 901，带 LIMIT 10 的 `>900` 110 vs `>=900` 10）；**不带 LIMIT 的 `>900` 与 `>=900` 都是 10001**（边界现象要「提前停 / 扫到区间末」的写法才显出来）。
 
 - **W11 事务（12-25 Day 1，H2 2.2.224 实测 + MySQL 待验）**：ACID 四个最小实验（回滚 2 写→0 留；CHECK 23513 / 主键 23505；未提交别人读旧值；提交后跨连接可见，内存库不验掉电）。四级别 × 三现象：RU 脏读 999→1000、RU/RC 不可重复读 1000→555、RU/RC 幻读 2→3；RC 起挡脏读、RR/SER 三样全挡（H2 快照实现；MySQL InnoDB RR 靠间隙锁，待验）。MVCC：提交前都读 1000，提交后 RC/旁观 1100、RR 仍 1000（RR commit 后才 1100）；写者未提交 777 时普通 SELECT 读 1000 不等锁，写同行 / `FOR UPDATE` 等锁 500ms 报 50200，改另一行成功 → 写只挡写同行与当前读；RR 快照定在第一条读（c1 未读时 c2 提交 444 → 首读 444）；丢失更新 RC 覆盖 1100、RR/SER 40001（H2 文案写 Deadlock detected，实为快照写冲突）留 555。
+- **W11 Day 2（12-28，H2 实测 + MySQL 待验）**：事务 = 自己改动 + 定住快照；**ROLLBACK 后下一条 SELECT 是新事务**（读 555/1000）；RR 的 `FOR UPDATE` 撞上「快照后被提交改过的行」报 **40001**（快照写冲突，RC 同句 555，commit 仍成功）；写冲突**按行**（w 改 id2 时 c1 写 id1 成功 1100/555）；**快照由第一条 SQL 定（写也算）**（先 UPDATE 再首读仍是 1000 → 修正 Day 1「第一条读」）；H2 无间隙锁（范围当前读/范围写未提交，同范围 INSERT 新行成功）；同主键并发插入先等锁 50200 后判唯一（提交后 23505）；真互等 40001 整笔回滚（与单写者 40001 同名不同因）。
 
 ## 工作方式的硬教训
 
@@ -86,6 +90,7 @@ M0 封板 10-27 → M1 封板 11-20 → M2 封板 12-10 → W09 封板 12-18（3
 
 **并发脚手架**
 - 靠概率的实验不能当结论；先让人睡着再发生事件；`join`/`wait`/IO 不进 `synchronized`；自旋上限远大于等待时间；循环体里不放方法调用；验「不可见未提交」必须新开连接（`SingleConnectionDataSource(raw, true)`）。
+- 多线程段的结果先写进数组、`join()` 后统一打印（线程直接 print 会让快照行序抖，两遍不一致）；谁被选中回滚是实现的判法，别当规律。
 
 **环境 / Spring**
 - 收集多个编译错误按 javac 阶段拆文件；`getMethod` 只找 public。

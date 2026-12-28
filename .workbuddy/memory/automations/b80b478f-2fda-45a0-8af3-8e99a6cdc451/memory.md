@@ -657,3 +657,22 @@
   MVCC 格可勾，行锁 / 间隙锁不勾；`PROGRESS.md` 仍 10/48（W11 未封板）。
 - 本次坑：`Db.err` 带 `SQL statement` 把表撑到 300 多字符宽 → 截断；H2 40001 文案 Deadlock 实为快照写冲突；
   `setAutoCommit(false)` 不定快照（首读才定）；`SELECT ... FOR UPDATE` H2 支持且要锁；`run.sh` sed 只改了 `w10.` 漏改 `w10/` 路径 → 短名找不到，已修。
+
+## 2026-12-28（第三十七次执行 · W11 Day 2 MVCC 再深一层 + 行锁 / 间隙锁）
+- 开工回归：w11 清空重编（4 java / 5 class）+ 三入口与 `day1-result.txt` 177 行逐字一致；w10 三入口（`BoardCheck` 35/35）；
+  w09 三入口（34/34）；w08 六入口（`AsyncBoard` 20/20）；w07 `BoardCheck` 60/60；全 exit=0。12-25 → 12-28 隔周末，不补课。
+  `01-notes` 未勾项只剩 W08 故意 + W11 行锁 / 间隙锁；`02-code` 无其它空目录 → **无中断代码、无遗留需补**。MySQL 仍全 1045，没重置。
+- 推进 W11 Day 2：新建 `day2/{MvccDeeper,LockScope}` + `day2-result.txt`（**136 行**，两遍逐字一致；D 段两线程连跑 5 遍一致）
+  + `mysql-verify.sql`（10 段两会话 `[待验]`）；工程 6 java / 7 class。
+- 读数：A 三个视角（自改 800 读到、w 提交 555 仍读 1000；ROLLBACK 后下一条 SELECT 是新事务读 555/1000）；
+  B RR `FOR UPDATE` 撞快照后提交行报 **40001**（快照写冲突，非互等非超时；之后仍 1000、commit 成功；RC 555）；
+  C 写冲突按行（w 改 id2 时 c1 写 id1 成功 1100/555；w 改 id1 时 c1 写 id1 报 40001 留 555）；D **快照由第一条 SQL 定（写也算）**
+  （先 UPDATE 再首读仍 1000 → 修正 Day 1「第一条读」）；LockScope：锁行不锁列、**无间隙锁**（范围锁挡不住 INSERT）、
+  同主键插入先等锁 50200 后判唯一（提交后 23505）、真互等 40001 整笔回滚（对照单写者 40001）。
+- 同步：笔记 W11（Day 2 整节 5 小节 + 勾 MVCC → 4/6 格 + Day 1 C 修正注 + 踩坑 12 + 面试 20 + Q4/Q5 + 打卡 12-28）、
+  `MySQL.md` 9 → **10**、`today.md`（12-28 + 下一时间盒 W11 Day 3 封板）、`MILESTONES.md`（进展行 + M3 行 + Day 2 段 + 下一步）、
+  工程 `README.md`、`MEMORY.md`、`2026-12-28.md`。
+- 下次起点：**W11 Day 3 = 收尾封板**（`day3/BoardCheck` 只钉稳定读数；负向验证 `cygpath -w`；笔记 🟩；`PROGRESS.md` **11/48**；
+  `MySQL.md` Q11；行锁 / 间隙锁两格仍不勾，等 MySQL 账号跑 `w11/mysql-verify.sql`）。
+- 本次坑：rollback 后下一条语句重新取快照；快照由第一条 SQL 定；H2 RR 的 FOR UPDATE 撞快照被拒是 40001 而非 50200；
+  同主键并发 INSERT 先等锁后判唯一；两线程段结果先存数组、join 后统一打印（否则快照行序抖）。

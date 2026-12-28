@@ -6,14 +6,15 @@
 > **MySQL 账号仍没拿到**（3306 在听，root 密码未知，今天又只读试了一遍，全 `1045`，没有重置库），
 > 所以 Day 1 的读数全部在 **H2 2.2.224** 上取；**MySQL 栏一律 `[待验]`**，行锁 / 间隙锁两格不硬凑。
 > Day 1（12-25）：ACID 四条各配一个最小实验 + 四个隔离级别 × 三种现象重做 + MVCC 视角（两个版本并存 / 写不阻塞读 / 快照何时定下 / 丢失更新）。
+> Day 2（12-28）：MVCC 再深一层（一个事务里的三个视角 / 当前读撞上快照 / 写冲突的范围 / 快照由哪条语句定下）+ 行锁 / 间隙锁在 H2 上能验到哪一层 + MySQL 待验脚本 `mysql-verify.sql`。
 
 ## 一、环境（同 W10）
 
 | 项 | 结论 |
 | :--- | :--- |
 | MySQL | 装了，`E:\MySQL\MySQL Server 8.0`，8.0.41，3306 在听 |
-| 今天试连 | 只读试了空密码 + `root` / `123456` / `mysql` / `1234` / `password`，全 `ERROR 1045`；**没重置它** |
-| 今天怎么办 | H2 2.2.224 实测（`jdbc:h2:mem:...` 每个实验一个独立库）；MySQL 的机制与读数标 `[待验]` |
+| 今天试连 | 12-25 / 12-28 都只读试过（空密码 + `root` / `123456` / `mysql` / `1234` / `password`），全 `ERROR 1045`；**没重置它** |
+| 今天怎么办 | H2 2.2.224 实测（`jdbc:h2:mem:...` 每个实验一个独立库）；MySQL 的机制与读数标 `[待验]`，两会话步骤见 `mysql-verify.sql` |
 | 依赖 | `lib/` 只有 1 个 jar：`h2-2.2.224.jar`（从 w10 拷）；本周仍不起 Spring |
 | JDK | 17（`run.sh` 里固定了 PATH，不设会编出 major 67 的 class） |
 
@@ -23,13 +24,15 @@
 export PATH="/c/Program Files/Java/jdk-17/bin:$PATH"    # 只有 run.sh 会自动 export；手动 javac/java 要自己来
 ./run.sh AcidFour          # ACID 四条各一个最小实验
 ./run.sh IsolationView     # 四个隔离级别 × 脏读 / 不可重复读 / 幻读
-./run.sh MvccProbe         # 两个版本并存 / 写不阻塞读 / 快照何时定下 / 丢失更新
+./run.sh MvccProbe         # Day 1：两个版本并存 / 写不阻塞读 / 快照何时定下 / 丢失更新
+./run.sh MvccDeeper        # Day 2：MVCC 再深一层（三个视角 / 当前读撞快照 / 写冲突范围 / 快照谁定）
+./run.sh LockScope         # Day 2：行锁 / 间隙锁 H2 能验到哪一层 + 真互等死锁
 ./run.sh                   # 默认 = day1.AcidFour
-./run.sh day1.MvccProbe    # 全名写法
+./run.sh day2.MvccDeeper   # 全名写法
 ```
 
-快照 `day1-result.txt` 用直接 `java` 生成（`./run.sh` 会把 javac 那两行提示也打进去），
-三条入口各带一行 `==================== day1/Class ====================` 头：
+快照 `day1-result.txt` / `day2-result.txt` 用直接 `java` 生成（`./run.sh` 会把 javac 那两行提示也打进去），
+每条入口各带一行 `==================== dayN/Class ====================` 头：
 
 ```bash
 java -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 \
@@ -38,7 +41,14 @@ java -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF
      -cp "out;lib/*" com.newt.java48.w11.day1.IsolationView
 java -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 \
      -cp "out;lib/*" com.newt.java48.w11.day1.MvccProbe
+java -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 \
+     -cp "out;lib/*" com.newt.java48.w11.day2.MvccDeeper
+java -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 \
+     -cp "out;lib/*" com.newt.java48.w11.day2.LockScope
 ```
+
+> `LockScope` 的 D 段开两条线程互等（`Thread.sleep(200)` 让先发起的先排队），输出在 `join()` 之后统一打印，
+> 快照不随线程调度抖动；哪条被回滚是 H2 的判法（后发起那条），别当通用规律。
 
 ## 三、目录
 
@@ -49,13 +59,17 @@ w11-mysql-transaction-lock/
 │   ├── day1/AcidFour.java          A 原子性 / C 一致性 / I 隔离性 / D 持久性 + 总账表
 │   ├── day1/IsolationView.java     四级别 × 三现象（每个「级别×现象」独立内存库）+ 汇总矩阵
 │   ├── day1/MvccProbe.java         A 两版本并存 / B 写不阻塞读 / C 快照何时定 / D 丢失更新 + 总账
+│   ├── day2/MvccDeeper.java        A 三个视角 / B 当前读撞快照 / C 写冲突范围 / D 快照谁定 + 总账
+│   ├── day2/LockScope.java         A 锁行不锁列 / B 没有间隙锁 / C 同主键插入 / D 真互等死锁 + 总账
 │   └── support/Db.java             开库 / 设级别 / 建 account（带 CHECK 约束）/ 单值查询 / 报错压一行 / 排版
 ├── day1-result.txt                 177 行（三入口拼接），连跑两遍逐字一致
+├── day2-result.txt                 136 行（两入口拼接），连跑两遍逐字一致
+├── mysql-verify.sql                等 MySQL 账号后补跑的 [待验] 清单（两会话步骤 + 预期）
 ├── run.sh / run.bat
 └── sources.txt
 ```
 
-- 工程共 **4 个 java / 5 个 class**（IsolationView 带一个内部 `Result` record）。
+- 工程共 **6 个 java / 7 个 class**（IsolationView 带一个内部 `Result` record）。
 - 底座：`account(id INT PRIMARY KEY, owner VARCHAR(20), balance INT NOT NULL, CHECK (balance >= 0))`，初始 alice=1000 / bob=1000。
 - 每个实验一个独立内存库（`w11acid_*` / `w11iso_*` / `w11mvcc_*`），前面段落不会污染后面的读数。
 
@@ -177,7 +191,143 @@ c1 读到 1000 → c2 把 alice 改成 555 并提交 → c1 写回 `1000 + 100 =
   4. 持久性（redo log / `innodb_flush_log_at_trx_commit`）—— H2 内存库验不了掉电。
   5. MVCC 版本链 / ReadView 的实际可见性。
 
-## 五、下一步
+## 五、Day 2（2026-12-28）· MVCC 再深一层 + 行锁 / 间隙锁能验到哪一层
 
-- **W11 Day 2**：MVCC 深挖 + 锁（行锁 / 间隙锁）—— 先看 `information_schema.INNODB_TRX` / `performance_schema.data_locks` 之类的口子能不能在 H2 上模拟，**模拟不了就如实标 `[待验]`**，不硬凑。
-- 账号到手后补跑 MySQL 验证脚本（W09 的 `mysql-verify.sql` 11 段 + W11 待验清单）。
+### 1. MVCC 再深一层（`day2/MvccDeeper`）
+
+#### A 一个事务里的三个视角：自己改的读得到，别人已提交的看不见
+
+| 时刻 | c1.id1 | c1.id2 | 旁观.id1 | 旁观.id2 |
+| :--- | ---: | ---: | ---: | ---: |
+| 1 首读（快照定下） | 1000 | 1000 | 1000 | 1000 |
+| 2 c1 改 id2=800 未提交 | 1000 | 800 | 1000 | 1000 |
+| 3 w 改 id1=555 并提交 | 1000 | 800 | 555 | 1000 |
+| 4 c1 ROLLBACK 后再读 | 555 | 1000 | 555 | 1000 |
+
+- 同一个事务看到的是「自己的改动 + 一份定住的旧快照」：自己改的 id2 立刻读到 800，别人已经提交的 id1=555 仍是 1000。
+- **ROLLBACK 之后下一条 SELECT 是新事务**，一读就是 555 —— 不是「回到旧快照」；未提交的 800 跟着回滚没了。commit 之后同理。
+
+#### B 当前读撞上快照：RR 事务别人先提交 555，这时 `FOR UPDATE` 读哪一版
+
+| 步骤 | RR 事务（c1） | RC 事务（c1） |
+| :--- | :--- | :--- |
+| 首读 id1 | 1000 | 1000 |
+| w 提交 555 后 · 普通 SELECT | 1000 | 555 |
+| `SELECT ... FOR UPDATE`（当前读） | **失败 40001** `Deadlock detected` | 555 |
+| FOR UPDATE 之后 · 普通 SELECT | 1000 | 555 |
+| commit 结果 | 成功 | 成功 |
+| commit 后再读 | 555 | 555 |
+
+- RC 每条语句取新快照，普通 SELECT 与 FOR UPDATE 都是 555。
+- H2 的 RR 下，FOR UPDATE 是当前读、要读最新已提交版本；可这一行在快照之后被别人提交改过 → 直接报 **40001**（还是快照写冲突那一类，没有互等，不是 50200 等锁超时）。
+- 被拒之后事务没作废：下一条普通 SELECT 仍是 1000，commit 照样成功，commit 后再读才是 555。
+- **MySQL InnoDB 的 RR 下 FOR UPDATE 直接读到最新 555、不会报错** —— H2 这条行为与 InnoDB 不同，`[待验]`。
+
+#### C 写冲突的范围：按行，不按表、不按整个事务
+
+| 级别与交错 | c1 写 id1=1100 的结果 | 最终 id1 | 最终 id2 | 说明 |
+| :--- | :--- | ---: | ---: | :--- |
+| RR · w 改的是 id2 | 成功 | 1100 | 555 | 没碰过的行照写 |
+| RR · w 改的是 id1 | 失败 40001 `Deadlock detected` | 555 | 1000 | 同一行被改过 → 挡住 |
+| RC · w 改的是 id1 | 成功 | 1100 | 1000 | c1 覆盖 555（丢失更新） |
+
+- 判据是「我要写的这一行，在我快照定下之后有没有别人提交过」，粒度是**行**；第 2 行里没碰过的 id2 还是 1000。
+- InnoDB RR 的 UPDATE 是当前读：c1 先等写锁，等 w 提交后按新值改，结果可能照样 1100 `[待验]`。
+
+#### D 快照谁定：第一条语句是 UPDATE 时，快照算哪一刻的
+
+| 步骤 | RR 事务（c1） | RC 事务（c1） |
+| :--- | :--- | :--- |
+| 第一条语句 `UPDATE id2=800`（还没 SELECT） | - / 800 | - / 800 |
+| w 提交 id1=555 之后 · 第一次 SELECT | **1000 / 800** | 555 / 800 |
+| commit 后再读 id1 | 555 | 555 |
+
+- RR 事务第一条语句是 UPDATE（不是 SELECT），之后 w 才提交 555；c1 第一次 SELECT 读 id1 仍是 1000 → **快照在事务里第一条 SQL 执行时就定了，写也算一条语句**。
+- **修正 Day 1 C 的说法**：当时说「快照定在第一条读」，是因为那时事务里还没发过任何 SQL（第一条读 = 第一条语句）；今天补上「第一条是写」的情况 —— 写也把快照钉住。只有 `setAutoCommit(false)` 本身不算（Day 1 C 已证）。
+- InnoDB 的 ReadView 在第一条一致性读时创建，先 UPDATE 再 SELECT 会不会看到中间的提交 `[待验]`（`mysql-verify.sql` 第 5.2 段，二选一照实记）。
+
+### 2. 行锁 / 间隙锁：H2 2.2.224 能验到哪一层（`day2/LockScope`）
+
+#### A 行锁锁的是「行」不是「列」
+
+| 动作 | 结果 |
+| :--- | :--- |
+| c1 改 id1.balance=777，未提交 | - |
+| c2 改 id1.owner（同一行、另一列） | 失败 **50200 / HYT00**：`Timeout trying to lock table "ACCOUNT"` |
+| c2 改 id2.balance=666（另一行） | 成功 |
+| c1 回滚后读 id1 | `balance=1000，owner=alice` |
+
+#### B 没有间隙锁：范围锁只锁「当时命中的现有行」
+
+| c1 的范围锁写法（未提交） | c2 INSERT id=3（balance=500，落在范围内） | c2 改范围内已有的 id2 |
+| :--- | :--- | :--- |
+| 范围当前读 `WHERE balance >= 100 FOR UPDATE` | **成功** | 失败 50200 |
+| 范围写 `UPDATE balance = balance + 10`（全部行） | **成功** | 失败 50200 |
+
+- 两种范围锁都把当时命中的两行锁住，但新插的 id=3（500，落在同一范围）没人挡 → **H2 没有间隙锁**。
+- 新行对 c1 只是快照外看不见（不报错）；InnoDB RR 下范围当前读 / 范围写会加 next-key lock（记录锁 + 间隙锁）挡住插入，RC 下基本不加 `[待验]`。
+
+#### C 同一个主键的 INSERT 并发：等锁，不是唯一冲突
+
+| 动作 | 结果 |
+| :--- | :--- |
+| c1 INSERT id=5 未提交；c2 INSERT id=5（同主键） | 失败 **50200**：`Timeout trying to lock table {0}`（等锁，不是 23505） |
+| c2 INSERT id=6（另一主键） | 成功 |
+| c1 ROLLBACK 后 c4 再 INSERT id=5 | 成功，owner=eve2 |
+| 另一组：c1 INSERT id=5 并提交；c2 INSERT id=5 | 失败 **23505**：`Unique index or primary key violation` |
+
+- 前一个还没提交时，数据库不知道 5 号最后留不留，第二个 INSERT 只能排队等锁；前一个回滚 → 直接成功；前一个提交 → 才撞 23505。
+- H2 等锁文案里的 `{0}` 是没填表名的占位符，不是读数。InnoDB 上这会把重复键检查的 S 锁等出来，前一个提交后报 1062 `[待验]`。
+
+#### D 真互等才 `Deadlock detected`：对照 Day 1 D 的「假死锁」
+
+| 步骤 | 结果 |
+| :--- | :--- |
+| c1 改 id1=700（未提交） / c2 改 id2=800（未提交） | 各锁一行，互不相干 |
+| c1 线程再改 id2=701（先发起，排在 c2 后面等锁） | **成功** |
+| c2 线程再改 id1=801（后发起，撞上环） | **失败 40001**：`Deadlock detected. The current transaction was rolled back.` |
+| c1 提交后读 id1 / id2 | **700 / 701**（c2 先改的 800 跟着它整笔回滚没了） |
+
+- c1 等 c2 的 id2 锁、c2 等 c1 的 id1 锁 → 环一出现，H2 把后发起的那条判死锁、整笔事务回滚，另一个的等待随即放行。
+- **对照 Day 1 D**：那里只有一个写者、没有互等，40001 + `Deadlock detected` 是快照写冲突复用了同一套码和文案。同样两个词两种意思，看有几个写者、谁在等谁。
+- 本次被回滚的是后发起的 c2，这是 H2 的判法不是通用规律；MySQL 报 1213，回滚 undo 量小的那条，还会在 `SHOW ENGINE INNODB STATUS` 的 `LATEST DETECTED DEADLOCK` 留记录 `[待验]`。
+
+#### 总账（H2 实测 vs InnoDB 待验）
+
+| 问题 | H2 2.2.224 实测 | MySQL InnoDB `[待验]` |
+| :--- | :--- | :--- |
+| 行锁粒度 | 行级：同一行改另一个字段也挡（50200）；另一行照常改 | 索引记录上的行锁 |
+| 间隙锁 | 没有：范围当前读 / 范围写都挡不住 INSERT 新行 | RR 范围当前读加 next-key lock 挡插入 |
+| 同主键 INSERT | 前一个未提交 → 等锁 50200；回滚 → 成功；提交 → 23505 | 重复键检查等 S 锁；提交后 1062 |
+| 互等死锁 | 40001 整笔回滚一条；单写者的 40001 是快照写冲突（Day 1 D） | 1213，回滚 undo 量小的一条；INNODB STATUS 有记录 |
+
+### 3. 本次踩坑 / 差点写错
+
+1. **以为「ROLLBACK 后回到旧快照」**：实测下一条 SELECT 一读就是 555 —— rollback 结束事务，下一条语句重新取快照。
+2. **以为「快照定在第一条 SELECT」**：D 段探针推翻 —— 第一条语句是 UPDATE 也把快照钉住（首读仍是 1000）；Day 1 C 只是因为当时一条 SQL 都没发。
+3. **以为 H2 的 FOR UPDATE 只会等锁**：RR 下撞上「快照之后别人提交过的行」直接报 40001，不是 50200 超时；同一句在 RC 下正常读到 555。
+4. **差点拿 Day 1 D 的 40001 解释死锁**：真互等（LockScope D）才是死锁；单写者那个是快照写冲突复用文案。
+5. **同主键 INSERT 被挡以为是 23505**：前一个未提交时是等锁 50200（文案还带 `{0}` 占位符），提交后才 23505。
+6. **范围 FOR UPDATE 的惰性结果集**：用 `Db.count` 把两行都 fetch 完再断言锁结果，不赌 H2 只锁第一行。
+
+### 4. MySQL 待验脚本 `mysql-verify.sql`（等账号）
+
+等 root 密码拿到后按 `[A]` / `[B]` 两会话顺序跑，文件头部有「H2 读数 vs InnoDB 预期」对照表：
+
+| 段 | 验什么 | H2 已测 → MySQL 预期 `[待验]` |
+| -: | :--- | :--- |
+| 1 | 脏读 RU / RC | RU 发生、RC 挡住（预期一致） |
+| 2 | 不可重复读 RC / RR | RC 发生、RR 挡住（预期一致） |
+| 3 | 幻读：RR 快照读 vs 当前读 | 快照读 2→2；`FOR UPDATE` 当前读看到 3 |
+| 4 | 丢失更新 | H2 RR 报 40001；InnoDB RR 的 UPDATE 是当前读，预期成功 1100 |
+| 5 | 快照何时定（5.1 首读 / 5.2 先写后读 / 5.3 当前读撞快照） | 5.2 二选一照实记；5.3 预期 555 不报错 |
+| 6 | 行锁：同行不同列 / 不同行 / `data_locks` | 预期 1205（1s 超时）；不同行成功 |
+| 7 | 间隙锁：RR 挡 INSERT、RC 不挡、无索引列反例 | RR 预期 1205；RC 预期成功 |
+| 8 | 同主键并发 INSERT | 未提交 1205；提交后 1062 |
+| 9 | 交叉更新死锁 | 1213，回滚 undo 量小的一条 |
+| 10 | 观察视图 `innodb_trx` / `data_locks` / `data_lock_waits` | 贴哪几条 |
+
+## 六、下一步
+
+- **W11 Day 3（封板，待排）**：把两天读数写成 `day3/BoardCheck` 断言（只钉 H2 2.2.224 上稳定的读数；行锁 / 间隙锁两格仍不勾、标 `[待验]`），封板后 `PROGRESS.md` 11/48。
+- **账号到手后**：先跑 W09 的 `mysql-verify.sql`（11 段），再跑本工程 `mysql-verify.sql`（10 段），把 `[待验]` 逐条换成实测；行锁 / 间隙锁两格届时再勾。
