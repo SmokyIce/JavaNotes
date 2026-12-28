@@ -7,6 +7,8 @@
 > 所以 Day 1 的读数全部在 **H2 2.2.224** 上取；**MySQL 栏一律 `[待验]`**，行锁 / 间隙锁两格不硬凑。
 > Day 1（12-25）：ACID 四条各配一个最小实验 + 四个隔离级别 × 三种现象重做 + MVCC 视角（两个版本并存 / 写不阻塞读 / 快照何时定下 / 丢失更新）。
 > Day 2（12-28）：MVCC 再深一层（一个事务里的三个视角 / 当前读撞上快照 / 写冲突的范围 / 快照由哪条语句定下）+ 行锁 / 间隙锁在 H2 上能验到哪一层 + MySQL 待验脚本 `mysql-verify.sql`。
+> Day 3（12-28）：收尾封板 —— `day3/BoardCheck` 五段 22 条断言（实测 22/22，负向验证 21/22），W11 封板（H2 口径；
+> 六格里 4 格已勾，行锁 / 间隙锁 两格仍不勾，等 MySQL 账号）。
 
 ## 一、环境（同 W10）
 
@@ -27,11 +29,12 @@ export PATH="/c/Program Files/Java/jdk-17/bin:$PATH"    # 只有 run.sh 会自�
 ./run.sh MvccProbe         # Day 1：两个版本并存 / 写不阻塞读 / 快照何时定下 / 丢失更新
 ./run.sh MvccDeeper        # Day 2：MVCC 再深一层（三个视角 / 当前读撞快照 / 写冲突范围 / 快照谁定）
 ./run.sh LockScope         # Day 2：行锁 / 间隙锁 H2 能验到哪一层 + 真互等死锁
+./run.sh BoardCheck        # Day 3：封板自检 22 条断言（FAIL 即 exit=1）
 ./run.sh                   # 默认 = day1.AcidFour
 ./run.sh day2.MvccDeeper   # 全名写法
 ```
 
-快照 `day1-result.txt` / `day2-result.txt` 用直接 `java` 生成（`./run.sh` 会把 javac 那两行提示也打进去），
+快照 `day1-result.txt` / `day2-result.txt` / `day3-result.txt` 用直接 `java` 生成（`./run.sh` 会把 javac 那两行提示也打进去），
 每条入口各带一行 `==================== dayN/Class ====================` 头：
 
 ```bash
@@ -45,6 +48,8 @@ java -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF
      -cp "out;lib/*" com.newt.java48.w11.day2.MvccDeeper
 java -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 \
      -cp "out;lib/*" com.newt.java48.w11.day2.LockScope
+java -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 \
+     -cp "out;lib/*" com.newt.java48.w11.day3.BoardCheck
 ```
 
 > `LockScope` 的 D 段开两条线程互等（`Thread.sleep(200)` 让先发起的先排队），输出在 `join()` 之后统一打印，
@@ -61,15 +66,17 @@ w11-mysql-transaction-lock/
 │   ├── day1/MvccProbe.java         A 两版本并存 / B 写不阻塞读 / C 快照何时定 / D 丢失更新 + 总账
 │   ├── day2/MvccDeeper.java        A 三个视角 / B 当前读撞快照 / C 写冲突范围 / D 快照谁定 + 总账
 │   ├── day2/LockScope.java         A 锁行不锁列 / B 没有间隙锁 / C 同主键插入 / D 真互等死锁 + 总账
+│   ├── day3/BoardCheck.java        封板自检：五段 22 条断言（FAIL 即 exit=1）
 │   └── support/Db.java             开库 / 设级别 / 建 account（带 CHECK 约束）/ 单值查询 / 报错压一行 / 排版
 ├── day1-result.txt                 177 行（三入口拼接），连跑两遍逐字一致
 ├── day2-result.txt                 136 行（两入口拼接），连跑两遍逐字一致
+├── day3-result.txt                 69 行（BoardCheck 单入口 + 一行头），连跑三遍逐字一致
 ├── mysql-verify.sql                等 MySQL 账号后补跑的 [待验] 清单（两会话步骤 + 预期）
 ├── run.sh / run.bat
 └── sources.txt
 ```
 
-- 工程共 **6 个 java / 7 个 class**（IsolationView 带一个内部 `Result` record）。
+- 工程共 **7 个 java / 8 个 class**（IsolationView 带一个内部 `Result` record）。
 - 底座：`account(id INT PRIMARY KEY, owner VARCHAR(20), balance INT NOT NULL, CHECK (balance >= 0))`，初始 alice=1000 / bob=1000。
 - 每个实验一个独立内存库（`w11acid_*` / `w11iso_*` / `w11mvcc_*`），前面段落不会污染后面的读数。
 
@@ -327,7 +334,25 @@ c1 读到 1000 → c2 把 alice 改成 555 并提交 → c1 写回 `1000 + 100 =
 | 9 | 交叉更新死锁 | 1213，回滚 undo 量小的一条 |
 | 10 | 观察视图 `innodb_trx` / `data_locks` / `data_lock_waits` | 贴哪几条 |
 
-## 六、下一步
+## 六、Day 3（2026-12-28）· 收尾封板（22 条断言）
 
-- **W11 Day 3（封板，待排）**：把两天读数写成 `day3/BoardCheck` 断言（只钉 H2 2.2.224 上稳定的读数；行锁 / 间隙锁两格仍不勾、标 `[待验]`），封板后 `PROGRESS.md` 11/48。
+`day3/BoardCheck` 把 Day 1 / Day 2 的稳定读数写成五段 **22 条断言**，任一条不成立即 `exit=1`：
+
+| 段 | 条数 | 钉住什么 |
+| :--- | ---: | :--- |
+| S1 ACID | 4 | 回滚 2 写→0 留 / 对照提交；转账总额 2000 + 23513 / 23505；未提交不可见、提交后可见；888 换连接仍在、111 不见、autocommit 222 可见 |
+| S2 四级别 × 三现象 | 5 | 默认级别 2、RU 设后读回 1；脏读 RU 999→1000；不可重复读 RU/RC 1000→555；幻读 RU/RC 2→3；汇总矩阵 3×4 |
+| S3 MVCC 四追问 | 4 | 两版本并存（RC/旁观 1100、RR 1000、RR commit 后 1100）；写不阻塞读（SELECT 1000、写同行 / `FOR UPDATE` 50200、改 id2 成功）；首读 444 / 444 / commit 后 333；丢更新 RC 1100、RR/SER 40001 留 555 |
+| S4 MVCC 再深一层 | 5 | 三个视角（自改 800、w 提交 555 仍 1000、rollback 后 555/1000）；RR `FOR UPDATE` 40001 且事务不作废；RC 555；写冲突按行；先写后读由第一条 SQL 定快照 |
+| S5 H2 锁口径 | 4 | 锁行不锁列；没有间隙锁（两种范围锁下 INSERT 新行都成功）；同主键先等锁 50200 后判唯一；真互等一条成功一条 40001（不钉谁被回滚） |
+
+- 实测 **22/22**、`exit=0`、连跑三遍逐字一致；`day3-result.txt` **69 行**。
+- **负向验证**：改坏 S3-1（`rcAfter == 1100` → `== 1101`）单独编到临时目录，用 `cygpath -w` 转 classpath → `21/22`、`exit=1`，只有 S3-1 变红。
+- 纪律：只钉错误码不钉文案（`{0}` / 自动约束名 / 复用文案）；不钉谁被回滚；行锁 / 间隙锁 与 InnoDB 的 1213 / 1062 / 1205 不进断言，仍 `[待验]`。
+- 封板口径：**W11 封板（H2 口径）**，六格里 4 格已勾，行锁 / 间隙锁 两格等 MySQL 账号；`PROGRESS.md` **11/48**。
+
+## 七、下一步
+
+- **W12 · Redis 基础**（String / Hash / List / Set / ZSet、TTL、缓存、穿透 / 击穿 / 雪崩）：`w12-redis-basics/` 从 `.gitkeep` 建工程。
+  本机 Redis 在 `C:\Program Files\Redis`、6379 在听，但 `redis-cli ping` 回 `NOAUTH`（密码未知）—— 开工先解决认账或起自己的实例，别改别人的配置。
 - **账号到手后**：先跑 W09 的 `mysql-verify.sql`（11 段），再跑本工程 `mysql-verify.sql`（10 段），把 `[待验]` 逐条换成实测；行锁 / 间隙锁两格届时再勾。

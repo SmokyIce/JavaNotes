@@ -676,3 +676,11 @@
   `MySQL.md` Q11；行锁 / 间隙锁两格仍不勾，等 MySQL 账号跑 `w11/mysql-verify.sql`）。
 - 本次坑：rollback 后下一条语句重新取快照；快照由第一条 SQL 定；H2 RR 的 FOR UPDATE 撞快照被拒是 40001 而非 50200；
   同主键并发 INSERT 先等锁后判唯一；两线程段结果先存数组、join 后统一打印（否则快照行序抖）。
+
+## 2026-12-28（第三十八次执行 · 同日第三个时间盒 · W11 Day 3 收尾封板，W11 封板）
+- 开工回归：w11 清空重编（6 java / 7 class，major 61）+ 五入口与 day1/day2 快照逐字一致；w10 BoardCheck 35/35、w09 34/34、w08 20/20、w07 60/60，全 exit=0。无中断代码、无新遗留（01-notes 未勾只剩 W08 故意 + W11 行锁/间隙锁 + 未解锁）。MySQL 只读试连仍全 1045，没重置。
+- 推进 W11 Day 3：新建 `day3/BoardCheck.java`（五段 22 条断言：ACID 4 / 四级别×三现象 5 / MVCC 四追问 4 / 再深一层 5 / H2 锁口径 4），实测 **22/22**、exit=0、连跑三遍逐字一致；`day3-result.txt` **69 行**；工程 7 java / 8 class。负向验证改坏 S3-1（1100→1101）→ 21/22、exit=1（cygpath -w）。
+- 口径：W11 标 🟩（H2 口径封板）；六格里 4 格勾、行锁/间隙锁两格不勾；PROGRESS.md 11/48。
+- 同步：W11 笔记（🟩 + Day 3 整节 4 小节 + Q6 + 踩坑 14 条 + 面试 22 条 + 打卡）、MySQL.md 10→11 题（Q11 + 头部索引）、today.md（完成后覆盖 + 下一时间盒 W12 Day 1）、MILESTONES、README；MEMORY.md 压缩重写（17 KB → 12 KB）。
+- 新环境发现：本机 Redis 在 C:\Program Files\Redis、6379 在听但 NOAUTH（密码未知）；E:\apache-maven-3.9.9 存在（未验证）。留给 W12 开工第一步。
+- 下次起点：**W12 Day 1 = Redis 基础（五数据类型 + TTL）**；先解决 Redis 认账 / 自起实例，w12-redis-basics/ 从 .gitkeep 建工程；依赖（Jedis/Lettuce）先确认能不能拿到。
