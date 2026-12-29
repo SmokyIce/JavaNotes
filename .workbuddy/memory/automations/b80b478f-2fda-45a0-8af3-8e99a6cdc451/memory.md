@@ -684,3 +684,12 @@
 - 同步：W11 笔记（🟩 + Day 3 整节 4 小节 + Q6 + 踩坑 14 条 + 面试 22 条 + 打卡）、MySQL.md 10→11 题（Q11 + 头部索引）、today.md（完成后覆盖 + 下一时间盒 W12 Day 1）、MILESTONES、README；MEMORY.md 压缩重写（17 KB → 12 KB）。
 - 新环境发现：本机 Redis 在 C:\Program Files\Redis、6379 在听但 NOAUTH（密码未知）；E:\apache-maven-3.9.9 存在（未验证）。留给 W12 开工第一步。
 - 下次起点：**W12 Day 1 = Redis 基础（五数据类型 + TTL）**；先解决 Redis 认账 / 自起实例，w12-redis-basics/ 从 .gitkeep 建工程；依赖（Jedis/Lettuce）先确认能不能拿到。
+
+## 2026-12-29（第三十九次执行 · W12 Day 1 Redis 五数据类型 + TTL）
+- 开工回归：w11 清空重编（6 java / 7 class）+ 六入口 exit=0（62/45/64/70/62/67 行，BoardCheck 22/22）；w10 35/35、w09 34/34、w08 20/20、w07 60/60。`01-notes` 未勾只剩 W08 故意 + W11 行锁/间隙锁 + W12 六格；`02-code` 只剩 w12 `.gitkeep` → 无中断代码、无遗留需补（12-28 → 12-29 连续）。
+- 环境：本机 Redis **5.0.14**（Windows 移植版，`C:\Program Files\Redis`）；6379 常驻实例带密码（`redis.windows-service.conf` 的 `requirepass`，只读看；只跑一次 `AUTH + INFO server`，没写数据）。实验另起 **6380**（`--save "" --appendonly no --maxmemory 64mb --maxmemory-policy noeviction`，dir=`/tmp/redis6380`，无密码不落盘）。**Maven 3.9.9 可用**（`E:\apache-maven-3.9.9`）→ 拉 Jedis 5.1.0 + 依赖，另 curl `slf4j-nop-1.7.36`；`lib/` 6 jar。
+- 推进 W12 Day 1：`w12-redis-basics/` 从 `.gitkeep` 建工程（run.sh / run.bat / README）；`support/R` + `day1/RedisTypes`（A~E）+ `day1/RedisTtl`（A~F）；3 java / 3 class；`day1-result.txt` **126 行**两次 diff 一致。
+- 结论：五类型反直觉点（String 存数字字符串、非数字 INCR 报错；Hash HGETALL 无序；List LPUSH 1 2 3 → [3,2,1]、弹空键自动删 TYPE=none；Set 去重、SDIFF 有方向；ZSet 升序、ZADD 改分返回 0）；TTL 三档 -1/-2/正数；**普通 SET 清 TTL**；**KEEPTTL 报 `ERR syntax error`（6.0 才有）**；**TTL 四舍五入到秒**（PEXPIRE 1900→2，300→0 但键在）；过期是键级的；`SET NX EX 10` OK/null。
+- 同步：W12 笔记（🟨 + 勾前两格 + Day 1 整节 + 参考要点 Q1 + 踩坑 5 条 + 面试 11 条 + 打卡 12-29）；`Redis.md` 0 → **1 题**（Q1）；`today.md`（12-29 + 下一时间盒 W12 Day 2 缓存读写 + 穿透/击穿/雪崩）；`MILESTONES.md`（进展行 + M3 行 + W12 进行中段 + 下一步）；`README.md`；`MEMORY.md`；`2026-12-29.md`。
+- 翻车：全局替换踩坑计数误伤 MILESTONES 历史行（已恢复，用 git diff 复核）；python 改写丢 CRLF 致 786 行全变 diff（二进制转回 CRLF 后只剩 5 个 hunk）→ 已写进 MEMORY 硬教训。
+- 下次起点：**W12 Day 2 = 缓存读写模式 + 穿透 / 击穿 / 雪崩**（`day2/CachePattern` + `day2/CacheBreak`；先确认 6380 在跑；Redis 5.0.14 无 RedisBloom，穿透先做缓存空值对照；并发段结果先存数组 join 后打印，只用确定值如回源次数）。

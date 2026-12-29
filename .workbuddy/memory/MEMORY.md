@@ -8,16 +8,20 @@
 
 **三条规则**：① 60 分钟产出「知识点 / 代码 / 笔记」任意两样即算数，只有「没打开 IDE」才算失败；② **取消补课**，断档后从当天该做的那一小步接着走；③ 只细化当前与下一个里程碑。
 
-## 当前状态（2026-12-28）
+## 当前状态（2026-12-29）
 
-M0 封板 10-27 → M1 11-20 → M2 12-10 → W09 封板 12-18（34/34）→ W10 封板 12-24（35/35）→ **W11 封板 12-28（22/22）**。`PROGRESS.md` **11/48**，M3 只剩 W12 Redis。
+M0 封板 10-27 → M1 11-20 → M2 12-10 → W09 封板 12-18（34/34）→ W10 封板 12-24（35/35）→ W11 封板 12-28（22/22）→ **W12 Day 1 完成 12-29**（Redis 五数据类型 + TTL）。`PROGRESS.md` **11/48**，M3 只剩 W12 的缓存四格（缓存 / 穿透 / 击穿 / 雪崩）。
 
 - **W11（`w11-mysql-transaction-lock/`，7 java / 8 class，`lib/` 只有 h2-2.2.224.jar，不起 Spring）**：六格勾 4 格（ACID / 隔离级别 / MVCC / 三现象），**行锁 / 间隙锁 不勾**（等 MySQL）。
   - Day 1 三入口（AcidFour / IsolationView / MvccProbe）`day1-result.txt` 177 行；Day 2 两入口（MvccDeeper / LockScope）`day2-result.txt` 136 行；`mysql-verify.sql` 10 段两会话 `[待验]`；Day 3 `BoardCheck` **五段 22 条断言 22/22**（ACID 4 / 四级别×三现象 5 / MVCC 四追问 4 / 再深一层 5 / H2 锁口径 4），`day3-result.txt` 69 行，连跑三遍一致；负向改坏 S3-1 → 21/22、exit=1。
   - 结论（**全部 H2 2.2.224 内存库实测，MySQL 待验**）：ACID 回滚 2 写→0 留、CHECK 23513 / 主键 23505、未提交不可见、提交后换连接仍在；默认级别 2（RC）、设 RU 读回 1；RU 脏读 999→1000、RU/RC 不可重复读 1000→555 与幻读 2→3、RR/SER 全挡（快照）；MVCC 两版本并存、写不阻塞快照读只挡写同行与 `FOR UPDATE`（50200）、丢更新 RC 1100 / RR·SER 40001 留 555；Day 2：自改可见+定住快照、**ROLLBACK 后下一条 SELECT 是新事务**（555/1000）、RR `FOR UPDATE` 撞快照 40001 且事务不作废（RC 同句 555）、写冲突**按行**、**快照由事务第一条 SQL 定（写也算）**（修正 Day 1「第一条读」）、锁行不锁列、**无间隙锁**（范围锁挡不住 INSERT）、同主键先等锁 50200 后判唯一（回滚成功 / 提交 23505）、真互等 40001 整笔回滚。**同样 40001 有两种**：单写者无互等=快照写冲突，有环=真死锁。
-- **下一步：W12 Redis 基础**（String/Hash/List/Set/ZSet、TTL、缓存、穿透/击穿/雪崩）；`w12-redis-basics/` 仍是 `.gitkeep`。本机 Redis 在 `C:\Program Files\Redis`，6379 在听但 `redis-cli ping` 回 `NOAUTH`（密码未知，别猜别改配置）；另见 `E:\apache-maven-3.9.9`（未验证能不能用）。
+- **W12 Redis（`w12-redis-basics/`，3 java / 3 class，`lib/` 6 jar：Jedis 5.1.0 + commons-pool2 + json + gson + slf4j-api + slf4j-nop）**：
+  - 环境：本机 Redis **5.0.14**（Windows 移植版，`C:\Program Files\Redis`）；6379 常驻实例**有密码**（`redis.windows-service.conf` 的 `requirepass`，只读看过；只跑过 `AUTH + INFO server`，没写数据）；实验一律另起 **6380**（`--save "" --appendonly no --maxmemory 64mb --maxmemory-policy noeviction`，无密码、不落盘，目录 `/tmp/redis6380`）。**`E:\apache-maven-3.9.9` 的 Maven 3.9.9 能用**（默认 JDK 25，jansi/Unsafe 警告不影响）→ 拉依赖用 `mvn dependency:copy-dependencies`。
+  - Day 1：`support/R` + `day1/RedisTypes`（A~E 五类型）+ `day1/RedisTtl`（A~F 六段），`day1-result.txt` **126 行**，两次生成逐字一致；笔记 W12 勾前两格 + Day 1 整节 + 参考要点 Q1 + 踩坑 5 条 + 面试 11 条 + 打卡 12-29；`Redis.md` 0 → **1 题**。
+  - 结论（真 Redis 5.0.14 实测）：String 存数字字符串（对 `hello world` `INCR` → `ERR value is not an integer or out of range`）；`SETNX` 1/0 vs `SET NX` OK/null；Hash `HGETALL` 顺序不保证、`HINCRBY` 对非数字报 `ERR hash value is not an integer`；List `LPUSH 1 2 3`→`[3,2,1]`、弹空后 `TYPE` = none（键自动删）；Set 去重、`SDIFF` 有方向；ZSet 升序（`ZRANGE 0 0` 是最低分）、`ZADD` 已存在成员返回 0（只改分）、`ZRANK` 从 0 起。TTL：正数 / -1 没设 / -2 键不存在；**普通 `SET` 覆盖写会清掉过期时间**（`SETEX 10` 后 `SET` → -1）；**`KEEPTTL` 是 Redis 6.0 才有，5.0.14 报 `ERR syntax error`**（5.x 写完补 `EXPIRE`）；**`TTL` 秒级四舍五入**（`PEXPIRE 1900`→2；`PEXPIRE 300`→0 但键还在，判过期看 `EXISTS`/`GET`/`TTL==-2`，精确用 `PTTL`）；过期是键级的（Hash 整体消失）；`SET lock token NX EX 10` 第一次 OK 第二次 null。
+  - **下一步：W12 Day 2 = 缓存读写模式 + 穿透 / 击穿 / 雪崩**（`day2/CachePattern` + `day2/CacheBreak`；6380 若没在跑先按 README 命令起；时间盒已写进 `today.md`）。之后再收尾封板 W12 → M3 完整。
 - **MySQL 装了但进不去**：`E:\MySQL\MySQL Server 8.0`（8.0.41），3306 在听；空密码 + root/123456/mysql/1234/password 全 1045。**别重置**。`w09-mysql-index/mysql-verify.sql` 11 段 + `w11/mysql-verify.sql` 10 段等账号。
-- 题库：Java基础 24 / Java并发 12 / Spring 35 / MySQL **11**。
+- 题库：Java基础 24 / Java并发 12 / Spring 35 / MySQL **11** / Redis **1**。
 - 待办：`pom.xml` 未用 mvn 验证；`readOnly` 只对 H2 成立；`02-code/lab/` 6 个空规划目录待定；覆盖索引 / 回表收益只推算（400 vs 0）；W08 最后一格「接入自己的项目」故意不勾。
 
 ## 目录职责
@@ -40,6 +44,7 @@ M0 封板 10-27 → M1 11-20 → M2 12-10 → W09 封板 12-18（34/34）→ W10
 - W07/W08（11→12）：上面 8 + spring-tx + spring-jdbc + h2-2.2.224；W08 Day 3 起 + spring-web-5.3.39
 - **Spring 5 用 `javax.*`，6 才 `jakarta.*`**；手写 CGLIB 包名 `org.springframework.cglib`
 - W09/W10/W11 只有 `h2-2.2.224.jar` 一个 jar
+- W12 `lib/` 6 个 jar（Jedis **5.1.0** + commons-pool2-2.12.0 + json-20231013 + gson-2.10.1 + slf4j-api-1.7.36 + slf4j-nop-1.7.36）；`E:\apache-maven-3.9.9\bin\mvn.cmd` 可用
 
 ## 实测结论（一句话版，全文见各周笔记）
 
@@ -58,6 +63,7 @@ M0 封板 10-27 → M1 11-20 → M2 12-10 → W09 封板 12-18（34/34）→ W10
 ## 工作方式的硬教训
 
 - **先跑再说**：断言先于实测；断言红了先怀疑断言/脚手架；对照组底座干净、两变量真独立；**长表格行做 Edit 必须带整行边界**（栽过三次）；别按上个类的 API 猜；**条数/文件数一律用命令数**；改代码后重生成快照并核对行数。
+- **改老文件别伤历史**（12-29 新教训）：`MILESTONES.md` 是 **CRLF**，用 python 改写必须保住 `\r\n`（否则整文件 700+ 行全变 diff）；**不要全局 `replace("踩坑 6 条", "踩坑 5 条")`** —— 会误伤历史行，改用行号/整行定位后拿 `git diff @@` 复核只剩预期 hunk；python heredoc 在 Bash 里含引号易 `unexpected EOF` → 用 Write 写 `.py` 再跑。
 - **数字与证据**：不同脚手架数字不同表，先 warmup，接近 0 视为测量事故；推算与实测不同表（标 `[推算]`）；会抖的值不进断言（`$ProxyN`、`$$<hash>`、时间戳、线程数、conn hash、自动约束名、`{0}` 文案）；静态计数器 / 内存库每段独立；表格按显示宽度补空格（中文两格）；断言只钉错误码不钉文案、不钉谁被回滚；**永远绿的断言只是装饰**，负向验证要确认跑的是改坏那份 class（`cygpath -w`）。
 - **证据口径**：耗时不能当异步/索引证据；配了中间件 ≠ 生效；autocommit 没 commit 也落库；报错文案 ≠ 含义（以错误码为准）；读数带「哪条线程读的」。
 - **并发脚手架**：靠概率的实验不算结论；先让人睡着再发生事件；join/wait/IO 不进 synchronized；自旋上限远大于等待时间；循环体里不放方法调用；验「不可见未提交」必须新开连接；多线程结果先写数组、join 后统一打印。

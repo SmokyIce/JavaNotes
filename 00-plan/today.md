@@ -1,97 +1,97 @@
 ---
 title: 今天做什么
-date: 2026-12-28
-weekday: 周一
+date: 2026-12-29
+weekday: 周二
 milestone: M3 · 数据层
-task: W11 Day 3 — 收尾封板（五段 22 条断言）
+task: W12 Day 1 — Redis 五数据类型 + TTL
 status: 已完成
 ---
 
-# 今天 · 2026-12-28（周一）· 已完成
+# 今天 · 2026-12-29（周二）· 已完成
 
-> W11 最后一个时间盒：不学新东西，把 Day 1 / Day 2 里「稳定、可复现、只对 H2 成立」的读数写成断言。
-> 封的是 **H2 2.2.224 口径**下的结论：六格里 4 格已勾，行锁 / 间隙锁 两格仍不勾，等 MySQL 账号按 `mysql-verify.sql` 补跑。
-> 本机 MySQL 8.0.41 今天再试仍是 `1045`（空密码 + `root` / `123456` / `mysql` / `1234` / `password`），没重置。
+> W12 开工：先解决「能不能连上 Redis」，再在**真 Redis** 上把五种数据类型和 TTL 各跑一遍。
+> 结论全部来自自己另起的 **6380** 实例（Redis 5.0.14 Windows 移植版，无密码、不落盘）；本机 6379 那个带密码的常驻实例只读看了一眼配置和 `INFO`，**没写数据**。
 
 ## 一、先查的遗留
 
 | 检查项 | 结果 |
 | :--- | :--- |
-| w11 清空 `out/` 重编（6 java / 7 class，major 61）+ 五入口 | ✅ 全 exit=0（62 / 45 / 64 / 70 / 62 行），与 `day1-result.txt` 177 行、`day2-result.txt` 136 行逐字一致 |
-| 相邻工程 w10 `BoardCheck` | ✅ **35/35**、`exit=0`（输出 90 行） |
-| 相邻工程 w09 `BoardCheck` | ✅ **34/34**、`exit=0`（输出 93 行） |
-| 相邻工程 w08 `AsyncBoard` | ✅ **20/20**、`exit=0`（stderr 是预期内的 INFO 日志，不是错） |
-| 相邻工程 w07 `BoardCheck` | ✅ **60/60**、`exit=0`（输出 146 行） |
-| `01-notes` 未勾项 | 只剩 W08 故意不勾的一格 + W11 行锁 / 间隙锁 两格（今日仍不勾，等 MySQL）+ W12 起未解锁，无新遗留 |
-| `02-code` 空目录 | 无新增待开工目录；`w12` 起仍是 `.gitkeep`；`lab/` 6 个规划目录仍空 |
-| 中断的代码 | 无。与 Day 2 是同一天，不涉及断档 / 补课 |
-| MySQL | 只读试连：空密码 + `root` / `123456` / `mysql` / `1234` / `password`，全 `ERROR 1045`；**没重置库** |
-| Redis（顺手探的，给下一个时间盒用） | `C:\Program Files\Redis`，6379 在听；`redis-cli ping` 回 `NOAUTH Authentication required`（密码未知） |
+| w11 清空 `out/` 重编（6 java / 7 class）+ 六入口 | ✅ 全 exit=0（62 / 45 / 64 / 70 / 62 / 67 行）；`day3/BoardCheck` 22/22、exit=0，与 `day1-result.txt` 177 行、`day2-result.txt` 136 行一致 |
+| 相邻工程 w10 `BoardCheck` | ✅ **35/35**、exit=0（另跑 ExplainCases / SlowSql 正常） |
+| 相邻工程 w09 `BoardCheck` | ✅ **34/34**、exit=0（另跑 IndexCost / IndexFail / LeftPrefix / IndexShape 正常） |
+| 相邻工程 w08 `AsyncBoard` | ✅ **20/20**、exit=0（编译有 1 个 javax.annotation.meta 缺失警告，不影响） |
+| 相邻工程 w07 `BoardCheck` | ✅ **60/60**、exit=0 |
+| `01-notes` 未勾项 | 只剩 W08 故意不勾的一格 + W11 行锁 / 间隙锁 两格（等 MySQL）+ **W12 六格（就是今天要开工的）**，无其它遗留 |
+| `02-code` 空目录 | 只有 `w12-redis-basics/` 的 `.gitkeep`（今天从它建工程）；`lab/` 6 个规划目录仍空 |
+| 中断的代码 | 无。12-28 → 12-29 连续，不涉及断档 / 补课 |
+| MySQL | 今天没再试连（账号仍未拿到，仍 `1045`，没重置） |
 
 ## 二、今天做的事
 
 | # | 做什么 | 产出 |
 | -: | :--- | :--- |
-| 1 | `day3/BoardCheck`：五段 **22 条断言**（ACID 4 / 四级别 × 三现象 5 / MVCC 四追问 4 / MVCC 再深一层 5 / H2 锁口径 4），FAIL 即 `exit=1` | 1 个 java，独立库 `w11board_*`，**22/22**、exit=0 |
-| 2 | `day3-result.txt`（**69 行**，含一行头部），连跑三遍逐字一致 | 快照 |
-| 3 | 负向验证：改坏 S3-1（`rcAfter == 1100` → `1101`），单独编到临时目录跑（`cygpath -w` 转 classpath） | **21/22**、exit=1，只有 S3-1 变红 |
-| 4 | 笔记 W11：标 🟩 + Day 3 整节（4 小节）+ 参考要点 Q6 + 踩坑 +2 → 14 条 + 面试 +2 → 22 条 + 打卡 12-28 | 笔记同步；一句话总结仍留空给学员 |
-| 5 | `MySQL.md` Q11（10 → **11 题**）；`PROGRESS.md` **11/48**（W11 勾）；`today.md` / `MILESTONES.md` / 工程 `README.md` | 5 份文件同步 |
-
-- 工程：**7 java / 8 class**（新增 `day3/BoardCheck.java`，无内部类、不新增依赖）；`lib/` 仍只有 `h2-2.2.224.jar`。
-- 口径：每段一个独立内存库（`w11board_*`），互不污染；等锁统一 `SET LOCK_TIMEOUT 500`。
+| 1 | 确认 Redis 可用 | 读出 6379 配置里的 `requirepass`（只读）→ `AUTH` 后 `INFO server` 确认版本 **5.0.14**；实验另起 **6380**（`--save "" --appendonly no --maxmemory 64mb`） |
+| 2 | 确认 Maven / 客户端依赖 | `E:\apache-maven-3.9.9` 的 Maven **3.9.9 能用** → 拉下 Jedis **5.1.0** + 依赖；`lib/` 6 个 jar（含 `slf4j-nop` 止吵） |
+| 3 | 建工程 `w12-redis-basics/`（删 `.gitkeep`） | `run.sh` / `run.bat` / `README.md`；`support/R`（连 6380 / 按 `w12:` 前缀清键 / 排序打印 / 抓报错原文） |
+| 4 | `day1/RedisTypes`：五种数据类型 | A String / B Hash / C List / D Set / E ZSet，每条「命令 -> 返回值」 |
+| 5 | `day1/RedisTtl`：TTL 六段 | A 三档读数 / B 到期取不到 / C 覆盖写清 TTL / D `SET NX EX` 上锁 / E 秒级四舍五入 / F 键级过期 |
+| 6 | `day1-result.txt`（**126 行**），两次生成 `diff` 零差异 | 快照；工程 3 java / 3 class |
+| 7 | 同步笔记 / 题库 / 计划 | W12 笔记（🟨，勾前两格 + Day 1 整节 + 参考要点 Q1 + 踩坑 5 + 面试 11 + 打卡）；`Redis.md` 0 → **1 题**；`today.md`、`MILESTONES.md`、工程 `README.md` |
 
 ## 三、今天的结论
 
-1. **五段 22 条断言，钉住两天里所有稳定读数：**
+1. **五种数据类型，每种记一个反直觉点**（Redis 5.0.14，`day1-result.txt`）：
 
-   | 段 | 条数 | 钉住什么 | 关键读数 |
-   | :--- | ---: | :--- | :--- |
-   | S1 ACID | 4 | 四条特性各一个读数 | 事务内自己 `700/900`、旁观 `1000/1000`，回滚后都 `1000/1000`，提交才是 `700/900`；转账 `900/1100` 总额 2000，`-1` → 23513、重复主键 → 23505；未提交 `1000` → 提交后 `800` → 最终 `800/1200`；提交 888 换连接仍在、回滚 111 不见、autocommit 222 可见 |
-   | S2 四级别 × 三现象 | 5 | 环境 + 三现象逐级 + 汇总矩阵 | 默认级别 2、设 RU 读回 1；脏读 RU `999→1000` 其余挡；不可重复读 RU/RC `1000→555`；幻读 RU/RC `2→3`；矩阵 3×4 逐格比对 |
-   | S3 MVCC 四追问 | 4 | Day 1 的四条结论 | RC/旁观 1100、RR 1000、RR commit 后 1100；普通 SELECT `1000` 不等锁，写同行 / `FOR UPDATE` 50200，改 id2 成功；首读 444 / 再提交 333 仍 444 / commit 后 333；丢更新 RC 1100、RR/SER 40001 留 555 |
-   | S4 MVCC 再深一层 | 5 | Day 2 的四条追问 + RC 对照 | 三个视角（自改 800、w 提交 555 仍 1000、rollback 后 `555/1000`）；RR `FOR UPDATE` 40001 且事务不作废；RC 555；写冲突按行（`1100/555`、`555/1000`、`1100/1000`）；先写后读 RR 首读 `1000/800`、RC 首读 `555` |
-   | S5 H2 锁口径 | 4 | 行级锁 + 没有间隙锁 + 同主键 + 真死锁 | 改 id1.owner 也 50200、改 id2 成功、回滚后 `1000/alice`；两种范围锁下 INSERT id=3 都成功、改 id2 才 50200；同主键先等锁 50200 → 回滚后成功（owner=eve2）/ 提交后 23505；互等段一条成功、一条 40001 |
+   | 类型 | 实测读数 | 反直觉在哪 |
+   | :--- | :--- | :--- |
+   | String | `INCR counter` 10→11→16；对 `hello world` 做 `INCR` → `ERR value is not an integer or out of range`；`SETNX` 1/0 | 存的是数字字符串，不是数字类型；`SETNX` 返回 1/0，`SET … NX` 返回 OK/null |
+   | Hash | `HSET` 3 字段返回 3；`HINCRBY age` 30→31→20；对 name 报 `ERR hash value is not an integer` | `HGETALL` 字段顺序不保证（打印前排序） |
+   | List | `RPUSH a b c` `[a,b,c]` → `LPUSH d` `[d,a,b,c]`；`LPUSH 1 2 3` 得 `[3,2,1]` | 弹空后 `TYPE` 变 `none`，键被自动删 |
+   | Set | `SADD a b c a` 返回 3；交集 `[b,c]`、并集 `[a,b,c,d]`、`SDIFF u1 u2` `[a]`、反向 `[d]` | 去重免费；差集有方向 |
+   | ZSet | `ZRANGE 0 -1 WITHSCORES` `[bob=85, carol=92, alice=100]`；`ZRANK alice` 2；`ZADD` 改已存在成员返回 0；`ZINCRBY 10 bob` → 95.0 | 升序：`ZRANGE 0 0` 是最低分；`ZADD` 返回 0 是改分不是失败 |
 
-2. **三条不进断言的纪律：**
+2. **TTL 的三档读数 + 三个坑**：
 
-   - **只钉错误码，不钉文案**：50200 的文案带 `{0}`，23513 带自动约束名，40001 写 `Deadlock detected`（可能是快照写冲突）。
-   - **死锁段不钉「谁被回滚」**：只断言「一条成功、一条 40001」，最终值跟着活下来那条走（c1 活 → `700/701`；c2 活 → `1000/801`）。
-   - **H2 专属的不进断言**：行锁 / 间隙锁 / InnoDB 的 1213、1062、1205 全部仍 `[待验]`。
+   - 读数：正数 = 剩余秒；`-1` = 键在但没设过期；`-2` = 键不存在。`EXPIRE` 对不存在的键返回 `0`，`PERSIST` 成功 `1` / 再调 `0`。
+   - 坑 A **覆盖写清 TTL**：`SETEX 10 v1` 后普通 `SET v2` → `TTL=-1`；`KEEPTTL` 在这台 5.0.14 上报 `ERR syntax error`（6.0 才加的选项），5.x 只能写完补 `EXPIRE`。
+   - 坑 B **`TTL` 是四舍五入到秒**：`PEXPIRE 1900` → `TTL=2`；`PEXPIRE 300` → `TTL=0` 但 `HLEN` 还是 2（键还在）。判过期看 `EXISTS` / `GET` / `TTL == -2`，别用 `TTL == 0`；要精确用 `PTTL`。
+   - 坑 C **过期是键级别的**：`HSET cart` 两个字段后 `PEXPIRE 300`，等 500ms → `HLEN 2→0`、`EXISTS=false`；字段没有单独 TTL。
+   - 上锁：`SET lock token NX EX 10` 第一次 `OK`、第二次 `null`、`TTL=10` —— 一条命令同时完成「不存在才写」+「设过期」。
 
-3. **封板口径**：22/22 通过、`exit=0`、连跑三遍逐字一致；负向验证 21/22、`exit=1`。
-   W11 标 🟩，`PROGRESS.md` 11/48；六格里 4 格已勾（ACID / 隔离级别 / MVCC / 脏读·不可重复读·幻读），行锁 / 间隙锁 两格不勾。
+3. **口径**：以上全部是 Redis 5.0.14（Windows 移植版）6380 实例实测；6379 常驻实例没写数据。`KEYS` 只在本地实验里用于清前缀，生产要换 `SCAN`。
 
 ## 四、今天踩的坑
 
-- **死锁断言差点照 Day 2 钉「后发起那条 40001」**：那是 H2 一次的判法，换版本不一定；改写成两支条件（c1 活 / c2 活各一支）。
-- **`FOR UPDATE` 复用 `bal(c, id)` 编不过**：`bal` 只接受 id，而 `SELECT ... FOR UPDATE` 不能走 `?` 参数化；补了一个 `int1(Connection, String)`。
-- **负向验证的 classpath**：临时目录路径必须 `cygpath -w` 转成 Windows 路径，否则跑的还是 `out/` 里的旧 class。
-- **断言里的矩阵字符串第一版手误**（多打一个「挡」字）：先写期望再实跑对了才发现，改回 3×4 格。
+- **`KEEPTTL` 在这台机器上直接报 `ERR syntax error`**：一开始按「6.x 的写法」写进 `RedisTtl` C 段，跑出来才想起版本是 5.0.14 —— 把报错原文留进快照，改成「5.x 写完补 `EXPIRE`」，顺带记下版本差异。
+- **`TTL` 返回 0 不代表过期**：`PEXPIRE 300` 那行 `TTL` 读出来是 0，但同一行 `HLEN` 还是 2；**1900ms 读出来是 2** 也是同一原因（四舍五入），两处凑一起才把这机制说清。
+- **`HGETALL` / `SMEMBERS` 顺序不保证**：快照要两次 `diff` 一致，所以打印前统一排序，并把「为什么排序」写进注释。
+- **`run.bat` 只认 day1 短名**；`run.sh` 支持短名，快照要直接 `java`（`run.sh` 会带出 javac 两行）。
 
 ## 五、环境备忘
 
-- 跑封板：`cd 02-code/stage1-basics/w11-mysql-transaction-lock && ./run.sh BoardCheck`（或全名 `day3.BoardCheck`）
-- 快照用直接 `java`（加 `-Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8`）生成，文件头一行 `==================== day3/BoardCheck ====================` + 空行
-- `lib/` 只有 `h2-2.2.224.jar`；MySQL 8.0.41 仍 `1045`，没重置
-- 顺手探到：本机 Redis 在 `C:\Program Files\Redis`、6379 在听但 `NOAUTH`；另看到 `E:\apache-maven-3.9.9` 目录（没验证能不能用）
+- 6380 实例启动命令（每次开机后手动起一次，本次是后台起的）：
+  `"/c/Program Files/Redis/redis-server.exe" --port 6380 --bind 127.0.0.1 --dir "$(cygpath -w /tmp/redis6380)" --save "" --appendonly no --maxmemory 64mb --maxmemory-policy noeviction`
+- 跑实验：`cd 02-code/stage1-basics/w12-redis-basics && ./run.sh RedisTypes` / `./run.sh RedisTtl`
+- `lib/` 6 个 jar：jedis-5.1.0 / commons-pool2-2.12.0 / json-20231013 / gson-2.10.1 / slf4j-api-1.7.36 / slf4j-nop-1.7.36
+- 6379 常驻实例密码在 `C:\Program Files\Redis\redis.windows-service.conf` 的 `requirepass` 行（只读，没改）；`redis.windows.conf` 里那行是注释掉的
+- `E:\apache-maven-3.9.9\bin\mvn.cmd` 能用（默认跑在 JDK 25 上，打印 jansi/Unsafe 警告但不影响下载）
 
 ---
 
 # 下一个时间盒（60 分钟）
 
-**W12 Day 1：Redis 基础 —— 五种数据类型 + TTL**
+**W12 Day 2：缓存读写模式 + 穿透 / 击穿 / 雪崩**
 
-> 进 W12：W11 已封板，M3 还剩 Redis 这一周。开工先把「能不能连上 Redis」解决掉，再谈命令和缓存。
+> W12 还剩「缓存」四格。Day 2 不学新命令：把缓存当「数据库前面的一层」来用，每个问题配一个能跑的最小实验。
 
 | 时间 | 做什么 | 产出 |
 | -: | :--- | :--- |
-| 10 分钟 | 开工回归：w11 六个入口（含 `BoardCheck` 22/22）+ w10 / w09 / w08 / w07 `BoardCheck`；扫 `01-notes` 未勾项与 `02-code` 空目录 | 全 exit=0，无中断代码 |
-| 10 分钟 | 确认 Redis 可用：`redis-cli ping` 当前回 `NOAUTH` —— 先只读看 `C:\Program Files\Redis\redis.windows.conf` 的 `requirepass` 或用自己起的实例（另起端口 / 目录，别改别人配置）；顺手确认 `E:\apache-maven-3.9.9` 能不能用 | 「怎么连上」一句话结论 |
-| 25 分钟 | `w12-redis-basics/` 从 `.gitkeep` 建工程：`String / Hash / List / Set / ZSet` 各一组最小实测 + `TTL`（`EXPIRE` / `TTL` 读数、过期后取不到） | 一个可运行入口 + 读数快照 |
-| 15 分钟 | 笔记 W12（先记五数据类型 + TTL 两小节）+ `README.md`；`today.md` 覆盖为下一时间盒 | 同步 |
+| 10 分钟 | 开工回归：起 6380（若没在跑）→ `./run.sh RedisTypes` / `RedisTtl` 两次 `diff` 对齐快照；w11 `BoardCheck` 22/22；扫 `01-notes` 未勾项（应只剩 W12 缓存四格 + 两处故意 / 待 MySQL） | 全 exit=0，无中断代码 |
+| 25 分钟 | 新建 `day2/CachePattern`（旁路缓存读：命中 / 未命中回源并回填；更新：先更新库再删缓存，配一组「先删缓存再更新库」的脏窗口读数；用内存 Map 当 DB、6380 当缓存） | 一个入口 + 读数快照 `day2-result.txt` |
+| 15 分钟 | 新建 `day2/CacheBreak`：穿透（查不存在的 key，对照「缓存空值」）、击穿（热点 key 过期瞬间 N 线程同时回源，对照互斥重建）、雪崩（一批 key 同一秒过期 vs TTL 加随机抖动）—— 三种各一段读数 | 一个入口 + 读数 |
+| 10 分钟 | 笔记 W12（勾缓存四格 + Day 2 整节 + 参考要点 Q2）+ `Redis.md` +1 题 + `README.md` / `today.md` / `MILESTONES.md` | 同步 |
 
 > ⚠️ 提醒：
-> - 本机 Redis 有 `NOAUTH`，别猜密码也别改它的配置；连不上就自己起一个实例（不同端口），结论里写清连的是哪个。
-> - 客户端依赖要先确认：`lib/` 里没有 Jedis / Lettuce，本机无 Maven 的旧结论待用 `E:\apache-maven-3.9.9` 复核；下不到 jar 就先用 `redis-cli` 出数，客户端代码后补。
-> - 结论口径：命令读数来自真 Redis 实例，别拿模拟的凑；Redis 版本号记进笔记。
+> - **6380 不落盘**，重启后数据为空；每段实验开头仍用 `w12:` 前缀清键，保证快照可重跑。
+> - 用并发线程做击穿实验时，结果先写数组、join 后统一打印（防止行序抖）；读数只用「回源次数」这类确定值，不拿毫秒当证据。
+> - 结论口径写清是「Redis 5.0.14 实测」还是「代码层面的机制」；布隆过滤器本机没有模块（RedisBloom），穿透先做「缓存空值」对照即可。

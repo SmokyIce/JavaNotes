@@ -1,0 +1,126 @@
+==================== day1/RedisTypes ====================
+
+== 环境 ==
+redis_version = 5.0.14
+os            = Windows
+addr          = 127.0.0.1:6380
+
+--- A. String：最简单的键值，值就是一段字节 ---
+SET greeting hello          -> OK
+GET greeting                -> hello
+APPEND greeting " world"    -> 11  // 返回追加后的长度
+GET greeting                -> hello world
+STRLEN greeting             -> 11
+TYPE greeting               -> string
+SET counter 10; INCR        -> 11  // 10 -> 11
+INCRBY counter 5            -> 16  // 11 -> 16
+GET counter                 -> 16  // 存进去是数字字符串，不是数字类型
+INCR 一个非数字值           -> JedisDataException: ERR value is not an integer or out of range
+SETNX lock 1（第一次）      -> 1  // 1 = 设置成功
+SETNX lock 1（第二次）      -> 0  // 0 = 已存在，不动它
+MSET a A b B; MGET a b none -> [A, B, null]  // 不存在的键给 null
+
+--- B. Hash：一个键下面挂一张字段表 ---
+HSET user:1 name/age/city   -> 3  // 返回新增字段数
+HSET user:1 email a@b.com   -> 1
+HGET user:1 name            -> alice
+HEXISTS user:1 name         -> true
+HEXISTS user:1 phone        -> false
+HSETNX user:1 name bob      -> 0  // 0 = 字段已存在，不改
+HSETNX user:1 phone 138     -> 1  // 1 = 字段不存在，写入
+HINCRBY user:1 age 1        -> 31  // 30 -> 31
+HINCRBY user:1 age -11      -> 20  // 31 -> 20
+HINCRBY user:1 name 1       -> JedisDataException: ERR hash value is not an integer
+HGETALL user:1（排序后打印）-> [age=20, city=shanghai, email=a@b.com, name=alice, phone=138]  // 共 5 个字段
+HDEL user:1 email           -> 1  // 删掉 1 个字段
+HLEN user:1                 -> 4  // 剩下的字段数
+TYPE user:1                 -> hash
+
+--- C. List：有序、可重复、两头进出 ---
+RPUSH tasks a b c           -> 3  // 返回长度
+LRANGE 0 -1                 -> [a, b, c]
+LPUSH tasks d               -> 4  // 从左边进
+LRANGE 0 -1                 -> [d, a, b, c]
+LPOP tasks                  -> d
+RPOP tasks                  -> c
+LINDEX 0 / LINDEX -1        -> a / b
+LRANGE 0 -1                 -> [a, b]  // 剩下两个
+LPOP / LPOP                 -> a / b
+空列表再 LPOP               -> null  // null，不是报错
+LLEN tasks                  -> 0
+LPUSH list:lp 1 2 3 后再 LRANGE 0 -1 -> [3, 2, 1]  // 逐个插左边，顺序反过来
+TYPE tasks                  -> none  // 列表清空后键自动被删，TYPE 是 none
+
+--- D. Set：无序、去重，能直接算交并差 ---
+SADD u1 a b c a             -> 3  // 重复的 a 不算，返回实际新增 3
+SMEMBERS u1（排序后）       -> [a, b, c]
+SISMEMBER u1 b              -> true
+SISMEMBER u1 z              -> false
+SCARD u1                    -> 3  // 基数
+SADD u2 b c d               -> 3
+SINTER u1 u2（交集）        -> [b, c]
+SUNION u1 u2（并集）        -> [a, b, c, d]
+SDIFF  u1 u2（差集）        -> [a]  // 只在 u1 里有的
+SDIFF  u2 u1（反过来）      -> [d]
+SREM u1 a                   -> 1  // 删 1 个成员
+SMEMBERS u1（排序后）       -> [b, c]
+TYPE u1                     -> set
+
+--- E. ZSet：每个成员带一个分数，按分数升序排 ---
+ZADD rank 100 alice 85 bob 92 carol -> 3  // 返回新增成员数
+ZRANGE 0 -1 WITHSCORES      -> [bob=85, carol=92, alice=100]
+ZREVRANGE 0 -1 WITHSCORES   -> [alice=100, carol=92, bob=85]
+ZSCORE alice                -> 100.0
+ZRANK alice                 -> 2  // 名次从 0 起，最低分排第 0
+ZADD rank 88 alice          -> 0  // 0 = 成员已在，只把分数 100 改成 88
+ZSCORE alice                -> 88.0
+ZRANGE 0 0                  -> [bob]  // 取第 0 名（分数最低的）
+ZINCRBY rank 10 bob         -> 95.0  // 85 -> 95，排名跟着变
+ZRANGE 0 -1 WITHSCORES      -> [alice=88, carol=92, bob=95]
+ZRANGEBYSCORE 90 100        -> [carol, bob]  // 闭区间 [90, 100]
+ZCOUNT 85 95                -> 3
+ZADD rank 85 dave           -> 1
+ZRANGE 0 -1 WITHSCORES      -> [dave=85, alice=88, carol=92, bob=95]
+ZREM rank alice             -> 1
+ZCARD rank                  -> 3
+TYPE rank                   -> zset
+== 收尾 ==
+本次留下的键（按名字排序）: [w12:hash:user:1, w12:list:lp, w12:set:user:1:tags, w12:set:user:2:tags, w12:str:a, w12:str:b, w12:str:counter, w12:str:greeting, w12:str:lock, w12:zset:rank]
+
+==================== day1/RedisTtl ====================
+
+--- A. TTL 三档读数 ---
+SET ttl:a v; TTL            -> -1  // -1 = 键在，但没设过期
+EXPIRE ttl:a 5              -> 1  // 1 = 设成功
+TTL ttl:a                   -> 5  // 剩余 5 秒
+PERSIST ttl:a               -> 1  // 1 = 干掉了过期时间
+TTL ttl:a                   -> -1  // 回到 -1
+再 PERSIST 一次             -> 0  // 0 = 本来就没有过期时间
+EXPIRE 不存在的键 5         -> 0  // 0 = 键都不在，设不上
+TTL 不存在的键              -> -2  // -2 = 键不存在
+
+--- B. 到期之后真的取不到 ---
+PSETEX ttl:temp 400 v 后立刻: GET -> v, EXISTS -> true
+等 700 ms 后:              GET -> null, EXISTS -> false, TTL -> -2
+
+--- C. 覆盖写会清掉过期时间 ---
+SETEX ttl:session 10 v1     -> OK, TTL -> 10
+SET ttl:session v2（不带 EX） 后 TTL -> -1  // -1：过期时间被覆盖写清掉了
+SET v4 KEEPTTL              -> JedisDataException: ERR syntax error  // KEEPTTL 是 Redis 6.0 才有的参数
+那 5.x 怎么办：SET v4 后重新 EXPIRE 10 -> TTL 10  // 先写再补设置过期
+
+--- D. SET NX EX：一条命令上锁 ---
+SET lock token NX EX 10     -> OK  // 没人占，上锁成功
+再来一次同样的 SET NX EX    -> null  // null：已经有人了
+TTL lock                    -> 10
+DEL lock（模拟释放锁）      -> 1
+释放后再 SET NX EX          -> OK
+
+--- E. TTL 按秒四舍五入 ---
+PEXPIRE 1900（剩 1.9 秒）后 TTL -> 2  // 2：四舍五入到秒，不是截断成 1
+PTTL 读出来是毫秒           -> 正数（约 1900，逐毫秒变小）
+
+--- F. 过期是键级别的：Hash 整体消失 ---
+HSET cart apple 3 pear 2; PEXPIRE 300 后立刻: HLEN -> 2, TTL -> 0  // 还剩 0.3 秒，四舍五入成 0，键还在
+等 500 ms 后:              HLEN -> 0, EXISTS -> false, TTL -> -2（字段跟着键一起没了）
+
