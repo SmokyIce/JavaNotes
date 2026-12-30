@@ -1,0 +1,70 @@
+==================== day2/CachePattern ====================
+
+--- A. 读：先查缓存，未命中再回源并回填（旁路缓存 Cache-Aside） ---
+第 1 次读 id=1       -> 100  // 缓存 null 未命中 → 回源 DB（dbReads=1）→ SETEX 30 回填
+第 2 次读 id=1       -> 100  // 命中缓存，不回源（dbReads=1）
+再读 8 次            -> 共 10 次读，dbReads=1  // 只有第 1 次回源
+缓存现场: GET -> 100，TTL -> 30 秒
+
+--- B. 写：先更新 DB，再删缓存 ---
+预热: 读一次 id=1 → 缓存 GET -> 100，dbReads=1，dbWrites=0
+UPDATE product:1 = 120 -> OK（dbWrites=1），DEL cache -> 1
+此刻: GET cache -> null（缓存被删掉了，不是改成新值）
+下一次读 id=1      -> 120  // 未命中 → 回源 DB 拿到新值 120 并回填（dbReads=2）
+最终: GET cache -> 120，DB -> 120  // 一致
+
+--- C. 反例「先删缓存，再更新 DB」：脏数据窗口 ---
+预热: DB product:2=100，SETEX cache:product:2 30 100
+交错顺序（用两个闸门钉死，不是靠运气）：
+  写线程: DEL cache:product:2        -> 1  // ① 先删缓存
+  读线程: GET cache:product:2        -> null  // ② 未命中，去查 DB
+  读线程: SELECT product:2           -> 100  // ③ 读到旧值 100（还没改库）
+  写线程: UPDATE product:2 = 120     -> OK  // ④ 再更新 DB
+  读线程: SETEX cache:product:2 30 100 -> OK  // ⑤ 把旧值 100 回填
+--- 交错结束 ---
+之后读:  GET cache:product:2 -> 100，DB product:2 -> 120  // 缓存 100 ≠ DB 120
+再读一次: GET cache:product:2 -> 100  // 命中旧值不回源；TTL=30 秒内一直错
+dbReads=1，dbWrites=1
+
+--- D. 「先更新 DB，再删缓存」也有窗口：单删脏、补第二刀才干净 ---
+初始: DB product:3=100，缓存里没有这个 key（模拟缓存刚好过期 / 被淘汰）
+D1 只删一次:
+  读线程: GET cache:product:3 -> null（未命中）→ 回源 DB 读到旧值 100（停住，等写完再回填）
+  写线程: UPDATE product:3 = 120 -> OK；DEL cache:product:3 -> 0
+  读线程: SETEX cache:product:3 30 100 -> OK  // 在途读把旧值回填了
+  → GET cache -> 100，DB -> 120  // 先更库再删缓存也会脏：删缓存夹在「读库」和「回填」中间
+D2 补第二刀（延迟双删）:
+  写线程: 再 DEL cache:product:3 -> 1  // 真实项目是 sleep 几百毫秒再删，这里用闸门把时序钉死、省掉等待
+  下一次读: 缓存 null → 回源 DB 120 → 回填；GET cache -> 120，与 DB 一致
+dbReads=2，dbWrites=1
+
+==================== day2/CacheBreak ====================
+
+--- A. 缓存穿透：查一个 DB 里根本没有的 id ---
+DB 里只有 id=1..5；现在连续请求 id=999（DB 里没有这个商品）
+A1 不防护: 缓存一直 null → 每次都回源，dbReads = 100  // 100 次请求全打到 DB
+A2 缓存空值: 第一次查不到 → SETEX cache:p:999 30 ""（空串，不是 null）
+   之后 99 次 GET 拿到 "" 直接返回「不存在」→ 缓存命中 99 次，回源 dbReads = 1
+   现场: GET -> ""，EXISTS -> true，TTL -> 30  // 空串是合法值，和「键不存在(null)」分得清
+   代价: 每个不存在的 id 都占一个键 → TTL 设短；DB 真新增这条数据时要删掉空值缓存
+   说明: 另一招布隆过滤器本机测不了 —— Redis 5.0.14 没装 RedisBloom 模块（MODULE LIST 为空，BF.ADD 报 ERR unknown command）
+
+--- B. 缓存击穿：热点 key 过期瞬间 8 个线程同时回源 ---
+预热: SETEX cache:hot:1 30 hot-v1，再 DEL（1）模拟「热点 key 刚好过期」
+B1 不设防: 8 个线程同时 GET -> 全是 null，全部回源
+   dbReads = 8  // 1 个热点 key 失效 = 8 次回源
+   8 个线程拿到的值一致: true
+B2 互斥重建: SET cache:hot:1:lock token NX EX 5 抢锁 → 锁内再查一次缓存 → 没抢到的轮询缓存
+   dbReads = 1  // 只有抢到锁的 1 个线程回源（回源线程数=1），其余 7 个从缓存读到
+   8 个线程拿到的值一致: true
+
+--- C. 缓存雪崩：50 个 key 同一秒过期 vs TTL 加随机抖动 ---
+C1 50 个 key 全用 SETEX 30（同一秒过期）:
+   TTL 分布（秒 -> 个数）: {30=50}  // 50 个全挤在一档，到点一起失效
+   到期瞬间 50 个请求 → 全未命中 → 回源 dbReads = 50  // 50 次一起打到 DB
+C2 TTL 加随机抖动（30 + new Random(20261230L).nextInt(10)）:
+   TTL 分布（秒 -> 个数）: {30=3, 31=2, 32=5, 33=4, 34=10, 35=2, 36=7, 37=7, 38=5, 39=5}  // 摊到 10 个秒里
+   最多的一档: 34 秒 → 10 个  // 同一秒最多 10 个一起回源，而不是 50 个
+   最挤那一秒 50 个请求 → 只有 10 个未命中 → 回源 dbReads = 10
+
+

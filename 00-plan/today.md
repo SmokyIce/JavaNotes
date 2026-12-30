@@ -1,97 +1,102 @@
 ---
 title: 今天做什么
-date: 2026-12-29
-weekday: 周二
+date: 2026-12-30
+weekday: 周三
 milestone: M3 · 数据层
-task: W12 Day 1 — Redis 五数据类型 + TTL
+task: W12 Day 2 — 缓存读写模式 + 穿透 / 击穿 / 雪崩
 status: 已完成
 ---
 
-# 今天 · 2026-12-29（周二）· 已完成
+# 今天 · 2026-12-30（周三）· 已完成
 
-> W12 开工：先解决「能不能连上 Redis」，再在**真 Redis** 上把五种数据类型和 TTL 各跑一遍。
-> 结论全部来自自己另起的 **6380** 实例（Redis 5.0.14 Windows 移植版，无密码、不落盘）；本机 6379 那个带密码的常驻实例只读看了一眼配置和 `INFO`，**没写数据**。
+> W12 Day 2：不学新命令，把缓存当成「数据库前面的一层」来用，四个格子各配一个能跑的最小实验。
+> DB 用内存 `Map` 模拟（带 `dbReads` / `dbWrites` 计数器），缓存用真 Redis **6380**（5.0.14，无密码、不落盘）；
+> 读数只看「回源了几次、值是多少、TTL 在哪一档」，不拿毫秒当证据。
 
 ## 一、先查的遗留
 
 | 检查项 | 结果 |
 | :--- | :--- |
-| w11 清空 `out/` 重编（6 java / 7 class）+ 六入口 | ✅ 全 exit=0（62 / 45 / 64 / 70 / 62 / 67 行）；`day3/BoardCheck` 22/22、exit=0，与 `day1-result.txt` 177 行、`day2-result.txt` 136 行一致 |
-| 相邻工程 w10 `BoardCheck` | ✅ **35/35**、exit=0（另跑 ExplainCases / SlowSql 正常） |
-| 相邻工程 w09 `BoardCheck` | ✅ **34/34**、exit=0（另跑 IndexCost / IndexFail / LeftPrefix / IndexShape 正常） |
-| 相邻工程 w08 `AsyncBoard` | ✅ **20/20**、exit=0（编译有 1 个 javax.annotation.meta 缺失警告，不影响） |
-| 相邻工程 w07 `BoardCheck` | ✅ **60/60**、exit=0 |
-| `01-notes` 未勾项 | 只剩 W08 故意不勾的一格 + W11 行锁 / 间隙锁 两格（等 MySQL）+ **W12 六格（就是今天要开工的）**，无其它遗留 |
-| `02-code` 空目录 | 只有 `w12-redis-basics/` 的 `.gitkeep`（今天从它建工程）；`lab/` 6 个规划目录仍空 |
-| 中断的代码 | 无。12-28 → 12-29 连续，不涉及断档 / 补课 |
+| 6380 实验实例 | 开工时没在跑（连接被拒）→ 按 README 的命令后台拉起，`redis-cli -p 6380 ping` → `PONG` |
+| w12 清空 `out/` 重编（3 java / 3 class）+ day1 两入口 | ✅ 与 `day1-result.txt`（126 行）`diff` 零差异，无中断代码 |
+| 相邻工程 w11 `BoardCheck` | ✅ **22/22**、exit=0 |
+| 相邻工程 w10 / w09 / w08 / w07 断言 | ✅ 35/35、34/34、20/20、60/60，全 exit=0 |
+| `01-notes` 未勾项 | 只剩 W08 故意不勾 1 格 + W11 行锁 / 间隙锁 2 格（等 MySQL）+ **W12 缓存四格（就是今天的任务）**，无其它遗留 |
+| `02-code` 空目录 | 无（`lab/` 仍空，属长期待定） |
+| 中断的代码 | 无。12-29 → 12-30 连续，不涉及断档 / 补课 |
+| 文档遗留（顺带修） | `MILESTONES.md` 末尾「下一个时间盒」还停在 **W11 Day 3**（12-28、12-29 两次执行都没更新它）→ 已改成 W12 Day 3；`下一步` 一行同步到 12-30 |
 | MySQL | 今天没再试连（账号仍未拿到，仍 `1045`，没重置） |
 
 ## 二、今天做的事
 
 | # | 做什么 | 产出 |
 | -: | :--- | :--- |
-| 1 | 确认 Redis 可用 | 读出 6379 配置里的 `requirepass`（只读）→ `AUTH` 后 `INFO server` 确认版本 **5.0.14**；实验另起 **6380**（`--save "" --appendonly no --maxmemory 64mb`） |
-| 2 | 确认 Maven / 客户端依赖 | `E:\apache-maven-3.9.9` 的 Maven **3.9.9 能用** → 拉下 Jedis **5.1.0** + 依赖；`lib/` 6 个 jar（含 `slf4j-nop` 止吵） |
-| 3 | 建工程 `w12-redis-basics/`（删 `.gitkeep`） | `run.sh` / `run.bat` / `README.md`；`support/R`（连 6380 / 按 `w12:` 前缀清键 / 排序打印 / 抓报错原文） |
-| 4 | `day1/RedisTypes`：五种数据类型 | A String / B Hash / C List / D Set / E ZSet，每条「命令 -> 返回值」 |
-| 5 | `day1/RedisTtl`：TTL 六段 | A 三档读数 / B 到期取不到 / C 覆盖写清 TTL / D `SET NX EX` 上锁 / E 秒级四舍五入 / F 键级过期 |
-| 6 | `day1-result.txt`（**126 行**），两次生成 `diff` 零差异 | 快照；工程 3 java / 3 class |
-| 7 | 同步笔记 / 题库 / 计划 | W12 笔记（🟨，勾前两格 + Day 1 整节 + 参考要点 Q1 + 踩坑 5 + 面试 11 + 打卡）；`Redis.md` 0 → **1 题**；`today.md`、`MILESTONES.md`、工程 `README.md` |
+| 1 | 新建 `day2/CachePattern`：旁路缓存读写 + 两种删除顺序的窗口 | A 读（命中 / 未命中回填）；B 写（先更库再删缓存）；C 反例「先删缓存再更库」（两个闸门钉死交错）；D 「先更库再删缓存」的在途读窗口 + 延迟双删 |
+| 2 | 新建 `day2/CacheBreak`：三兄弟各一段 | A 穿透（不防护 vs 缓存空值）；B 击穿（8 线程不设防 vs 互斥重建）；C 雪崩（50 个 key 同一秒过期 vs TTL 加抖动） |
+| 3 | 生成 `day2-result.txt`（**70 行**） | 连跑 5 遍 `diff` 零差异；工程 5 java / 8 class |
+| 4 | 同步笔记 / 题库 / README | 笔记 W12（勾后四格 → **六格全勾** + Day 2 整节 7 小节 + 参考要点 Q2 + 踩坑 +3 → 8 条 + 面试 +7 → 18 条 + 打卡 12-30）；`Redis.md` 1 → **2 题**；工程 `README.md`（§五 读数表 + 坑 7~9 + 待办） |
+| 5 | 修 `MILESTONES.md` 过期段落 | 进展表加 12-30 行；M3 行、W12 段、`下一步`、末尾「下一个时间盒」全部更新到 12-30 的状态 |
 
 ## 三、今天的结论
 
-1. **五种数据类型，每种记一个反直觉点**（Redis 5.0.14，`day1-result.txt`）：
+1. **旁路缓存（Cache-Aside）读写**（`CachePattern` A / B）：
 
-   | 类型 | 实测读数 | 反直觉在哪 |
+   - 读：先查缓存 → 未命中回源 DB → 非空就 `SETEX 30` 回填。10 次读只有第 1 次回源（`dbReads=1`），缓存现场 `GET=100, TTL=30`。
+   - 写（推荐顺序）：**先更新 DB，再删缓存**。`UPDATE 120`（`dbWrites=1`）→ `DEL -> 1` → 缓存此刻是 `null`（删掉，不是改值）→ 下一次读未命中，回源拿到 `120` 回填（`dbReads=2`），缓存与 DB 一致。
+
+2. **两种删除顺序都留窗口**：
+
+   | 顺序 | 交错（闸门钉死） | 实测结果 |
    | :--- | :--- | :--- |
-   | String | `INCR counter` 10→11→16；对 `hello world` 做 `INCR` → `ERR value is not an integer or out of range`；`SETNX` 1/0 | 存的是数字字符串，不是数字类型；`SETNX` 返回 1/0，`SET … NX` 返回 OK/null |
-   | Hash | `HSET` 3 字段返回 3；`HINCRBY age` 30→31→20；对 name 报 `ERR hash value is not an integer` | `HGETALL` 字段顺序不保证（打印前排序） |
-   | List | `RPUSH a b c` `[a,b,c]` → `LPUSH d` `[d,a,b,c]`；`LPUSH 1 2 3` 得 `[3,2,1]` | 弹空后 `TYPE` 变 `none`，键被自动删 |
-   | Set | `SADD a b c a` 返回 3；交集 `[b,c]`、并集 `[a,b,c,d]`、`SDIFF u1 u2` `[a]`、反向 `[d]` | 去重免费；差集有方向 |
-   | ZSet | `ZRANGE 0 -1 WITHSCORES` `[bob=85, carol=92, alice=100]`；`ZRANK alice` 2；`ZADD` 改已存在成员返回 0；`ZINCRBY 10 bob` → 95.0 | 升序：`ZRANGE 0 0` 是最低分；`ZADD` 返回 0 是改分不是失败 |
+   | 先删缓存再更库（反例） | `DEL -> 1` → 读线程 `GET -> null` → 读 DB 旧值 `100` → `UPDATE 120` → 读线程 `SETEX 100` 回填 | 缓存 `100` ≠ DB `120`，TTL 30 秒内一直读错 |
+   | 先更库再删缓存（D1 单删） | 在途读先读到旧值 `100` 停住 → `UPDATE 120` → `DEL -> 0`（缓存本来是空的，砍空）→ 读线程回填 `100` | 缓存 `100` vs DB `120`，**还是脏** |
+   | 先更库再删缓存（D2 补第二刀） | 再 `DEL -> 1`（延迟双删）→ 下一次读未命中 → 回源 `120` 回填 | 缓存 `120`，一致 |
 
-2. **TTL 的三档读数 + 三个坑**：
+   「先更库再删缓存」只是把窗口压小，不是消灭；兜底还有 TTL、binlog 订阅删缓存。
 
-   - 读数：正数 = 剩余秒；`-1` = 键在但没设过期；`-2` = 键不存在。`EXPIRE` 对不存在的键返回 `0`，`PERSIST` 成功 `1` / 再调 `0`。
-   - 坑 A **覆盖写清 TTL**：`SETEX 10 v1` 后普通 `SET v2` → `TTL=-1`；`KEEPTTL` 在这台 5.0.14 上报 `ERR syntax error`（6.0 才加的选项），5.x 只能写完补 `EXPIRE`。
-   - 坑 B **`TTL` 是四舍五入到秒**：`PEXPIRE 1900` → `TTL=2`；`PEXPIRE 300` → `TTL=0` 但 `HLEN` 还是 2（键还在）。判过期看 `EXISTS` / `GET` / `TTL == -2`，别用 `TTL == 0`；要精确用 `PTTL`。
-   - 坑 C **过期是键级别的**：`HSET cart` 两个字段后 `PEXPIRE 300`，等 500ms → `HLEN 2→0`、`EXISTS=false`；字段没有单独 TTL。
-   - 上锁：`SET lock token NX EX 10` 第一次 `OK`、第二次 `null`、`TTL=10` —— 一条命令同时完成「不存在才写」+「设过期」。
+3. **三兄弟**（`CacheBreak`，全是次数读数）：
 
-3. **口径**：以上全部是 Redis 5.0.14（Windows 移植版）6380 实例实测；6379 常驻实例没写数据。`KEYS` 只在本地实验里用于清前缀，生产要换 `SCAN`。
+   | 名字 | 场景 | 不防护 | 防护后 | 防护手段 |
+   | :--- | :--- | :--- | :--- | :--- |
+   | 穿透 | 查 DB 里没有的 `id=999` | 100 次请求回源 **100** 次 | 回源 **1** 次（命中 99） | 缓存空值 `SETEX 30 ""`（空串 ≠ null），TTL 设短；布隆过滤器本机无 RedisBloom，只记机制 |
+   | 击穿 | 热点 key 失效瞬间 8 线程同时请求 | 回源 **8** 次 | 回源 **1** 次（其余 7 个从缓存读） | 互斥重建：`SET lock token NX EX 5` + 锁内再查一次缓存 + 没抢到的每 20ms 轮询 |
+   | 雪崩 | 50 个 key 同一秒过期 | TTL 分布 `{30=50}`，到期回源 **50** 次 | 抖动后最挤一档 34 秒 10 个，该秒回源 **10** 次 | TTL 加抖动 `30 + Random(固定种子).nextInt(10)` → 分布 `{30=3, 31=2, 32=5, 33=4, 34=10, 35=2, 36=7, 37=7, 38=5, 39=5}` |
+
+4. **口径**：DB 是内存 Map，缓存是真 Redis 5.0.14（6380 实例）；规模是实验里的 8 线程 / 50 个 key，读数全是确定值，不拿毫秒当证据。
+   布隆过滤器、读写穿透、写回、逻辑过期只做概念对照，**没写实验**（笔记里已标）。
 
 ## 四、今天踩的坑
 
-- **`KEEPTTL` 在这台机器上直接报 `ERR syntax error`**：一开始按「6.x 的写法」写进 `RedisTtl` C 段，跑出来才想起版本是 5.0.14 —— 把报错原文留进快照，改成「5.x 写完补 `EXPIRE`」，顺带记下版本差异。
-- **`TTL` 返回 0 不代表过期**：`PEXPIRE 300` 那行 `TTL` 读出来是 0，但同一行 `HLEN` 还是 2；**1900ms 读出来是 2** 也是同一原因（四舍五入），两处凑一起才把这机制说清。
-- **`HGETALL` / `SMEMBERS` 顺序不保证**：快照要两次 `diff` 一致，所以打印前统一排序，并把「为什么排序」写进注释。
-- **`run.bat` 只认 day1 短名**；`run.sh` 支持短名，快照要直接 `java`（`run.sh` 会带出 javac 两行）。
+- **`j.ttl(k)` 返回 `long` 原始类型**：按 `Long` 写了 `.intValue()`，编译报两行「无法取消引用 long」，改成 `(int) j.ttl(k)`。
+- **D1 段 `DEL -> 0`**：本来预期 `1`，实测 `0` —— 在途读先读到了旧值，写线程删缓存时缓存本来就是空的；顺着这个 0 才把「先更库再删缓存也有窗口」讲清楚；补第二刀后才是 `1`。
+- **线程段主线程别占连接**：B 段 8 个线程各借一条连接，主线程的连接用内层 `try-with-resources` 先关掉再 `submit`，不然会跟线程抢池子。
+- **TTL 读数逐把抓**：C 段每设一个 key 就立刻读一次它的 TTL（不是全设完再统一读），避开 Day 1 那个「TTL 秒级四舍五入」的干扰；抖动用固定种子 `20261230L`，快照才能连跑 5 遍都一样。
 
 ## 五、环境备忘
 
-- 6380 实例启动命令（每次开机后手动起一次，本次是后台起的）：
+- 6380 实例启动命令（本次是后台起的）：
   `"/c/Program Files/Redis/redis-server.exe" --port 6380 --bind 127.0.0.1 --dir "$(cygpath -w /tmp/redis6380)" --save "" --appendonly no --maxmemory 64mb --maxmemory-policy noeviction`
-- 跑实验：`cd 02-code/stage1-basics/w12-redis-basics && ./run.sh RedisTypes` / `./run.sh RedisTtl`
-- `lib/` 6 个 jar：jedis-5.1.0 / commons-pool2-2.12.0 / json-20231013 / gson-2.10.1 / slf4j-api-1.7.36 / slf4j-nop-1.7.36
-- 6379 常驻实例密码在 `C:\Program Files\Redis\redis.windows-service.conf` 的 `requirepass` 行（只读，没改）；`redis.windows.conf` 里那行是注释掉的
-- `E:\apache-maven-3.9.9\bin\mvn.cmd` 能用（默认跑在 JDK 25 上，打印 jansi/Unsafe 警告但不影响下载）
+- 跑实验：`cd 02-code/stage1-basics/w12-redis-basics && ./run.sh CachePattern` / `./run.sh CacheBreak`
+- `lib/` 不变，仍 6 个 jar（jedis-5.1.0 / commons-pool2-2.12.0 / json-20231013 / gson-2.10.1 / slf4j-api-1.7.36 / slf4j-nop-1.7.36）
+- 快照用直接 `java` 生成（带 `-Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8`），`./run.sh` 会把 javac 两行带进去
+- 6379 常驻实例今天没碰（带密码，只读看过配置那次是 12-29）
 
 ---
 
 # 下一个时间盒（60 分钟）
 
-**W12 Day 2：缓存读写模式 + 穿透 / 击穿 / 雪崩**
+**W12 Day 3：收尾封板（`day3/BoardCheck` 断言 + 分布式锁伏笔 + 笔记 🟩 + `PROGRESS.md` 12/48 + M3 验收）**
 
-> W12 还剩「缓存」四格。Day 2 不学新命令：把缓存当「数据库前面的一层」来用，每个问题配一个能跑的最小实验。
+> W12 六个知识点已全勾，两天 4 个入口都有确定读数。Day 3 只做三件事：把结论写成断言、把「分布式锁伏笔」补掉、把 M3 收口。
 
 | 时间 | 做什么 | 产出 |
 | -: | :--- | :--- |
-| 10 分钟 | 开工回归：起 6380（若没在跑）→ `./run.sh RedisTypes` / `RedisTtl` 两次 `diff` 对齐快照；w11 `BoardCheck` 22/22；扫 `01-notes` 未勾项（应只剩 W12 缓存四格 + 两处故意 / 待 MySQL） | 全 exit=0，无中断代码 |
-| 25 分钟 | 新建 `day2/CachePattern`（旁路缓存读：命中 / 未命中回源并回填；更新：先更新库再删缓存，配一组「先删缓存再更新库」的脏窗口读数；用内存 Map 当 DB、6380 当缓存） | 一个入口 + 读数快照 `day2-result.txt` |
-| 15 分钟 | 新建 `day2/CacheBreak`：穿透（查不存在的 key，对照「缓存空值」）、击穿（热点 key 过期瞬间 N 线程同时回源，对照互斥重建）、雪崩（一批 key 同一秒过期 vs TTL 加随机抖动）—— 三种各一段读数 | 一个入口 + 读数 |
-| 10 分钟 | 笔记 W12（勾缓存四格 + Day 2 整节 + 参考要点 Q2）+ `Redis.md` +1 题 + `README.md` / `today.md` / `MILESTONES.md` | 同步 |
+| 10 分钟 | 开工回归：起 6380 → w12 清空重编 + day1 / day2 四入口与快照逐字一致；w11 / w10 / w09 / w08 / w07 断言全绿；扫未勾项 | 全 exit=0，无中断代码 |
+| 25 分钟 | 新建 `day3/BoardCheck`：S1 五数据类型 + S2 TTL（三档 / 覆盖写清 TTL / 秒级四舍五入 / 键级过期 / `NX EX`）+ S3 旁路缓存读写 + 两种删除顺序脏窗口 + S4 穿透 / 击穿 / 雪崩数字 —— 只钉稳定值（次数、值、TTL 档位），不钉毫秒 / 线程名 / 自动编号 | 断言入口 + `day3-result.txt` 两遍逐字一致；负向验证改坏一条 → N-1/N、`exit=1`（`cygpath -w`） |
+| 10 分钟 | 分布式锁伏笔：`SET lock token NX EX` 上锁后「锁过期但业务没跑完」「删了别人的锁」两个最小复现（放 `day3/LockForeshadow`，为 W17 留入口） | 一个入口 + 读数 |
+| 15 分钟 | 封板同步：笔记 W12 改 🟩 + Day 3 整节 + 打卡 12-31；`Redis.md` 抽题 Q3；`PROGRESS.md` **12/48**（W12 勾上）；`MILESTONES.md`（M3 改 ✅ / M4 解锁 / 下一时间盒）；`today.md`；README | 同步完 |
 
 > ⚠️ 提醒：
-> - **6380 不落盘**，重启后数据为空；每段实验开头仍用 `w12:` 前缀清键，保证快照可重跑。
-> - 用并发线程做击穿实验时，结果先写数组、join 后统一打印（防止行序抖）；读数只用「回源次数」这类确定值，不拿毫秒当证据。
-> - 结论口径写清是「Redis 5.0.14 实测」还是「代码层面的机制」；布隆过滤器本机没有模块（RedisBloom），穿透先做「缓存空值」对照即可。
+> - 6380 不落盘，重启后数据为空；每段开头仍用 `w12:` 前缀清键。
+> - 断言里别放会抖的值：线程数、毫秒、`HGETALL` 顺序、TTL 倒计时读法（用相对档位或固定种子抖动分布）。
+> - M3 验收要求「3 份笔记 + 10 条 EXPLAIN 案例 + Redis Demo」：W09 / W10 / W11 / W12 四份笔记、10 条案例（`w10-explain/day1/ExplainCases`）、Redis Demo（w12 两天的 4 个入口）都已齐 → Day 3 封板时把 M3 改 ✅、解锁 M4（JVM 排查 / MQ / Linux / Docker）。

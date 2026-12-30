@@ -693,3 +693,13 @@
 - 同步：W12 笔记（🟨 + 勾前两格 + Day 1 整节 + 参考要点 Q1 + 踩坑 5 条 + 面试 11 条 + 打卡 12-29）；`Redis.md` 0 → **1 题**（Q1）；`today.md`（12-29 + 下一时间盒 W12 Day 2 缓存读写 + 穿透/击穿/雪崩）；`MILESTONES.md`（进展行 + M3 行 + W12 进行中段 + 下一步）；`README.md`；`MEMORY.md`；`2026-12-29.md`。
 - 翻车：全局替换踩坑计数误伤 MILESTONES 历史行（已恢复，用 git diff 复核）；python 改写丢 CRLF 致 786 行全变 diff（二进制转回 CRLF 后只剩 5 个 hunk）→ 已写进 MEMORY 硬教训。
 - 下次起点：**W12 Day 2 = 缓存读写模式 + 穿透 / 击穿 / 雪崩**（`day2/CachePattern` + `day2/CacheBreak`；先确认 6380 在跑；Redis 5.0.14 无 RedisBloom，穿透先做缓存空值对照；并发段结果先存数组 join 后打印，只用确定值如回源次数）。
+
+## 2026-12-30（第四十次执行 · W12 Day 2 缓存读写 + 穿透 / 击穿 / 雪崩）
+
+- 开工回归：6380 未在跑 → 按 README 后台拉起（ping PONG）；w12 清空重编（3 java / 3 class）+ day1 两入口与 `day1-result.txt` 126 行逐字一致；w11 BoardCheck 22/22、w10 35/35、w09 34/34、w08 20/20、w07 60/60，全 exit=0。`01-notes` 未勾只剩 W08 故意 + W11 行锁/间隙锁 + W12 缓存四格（今日）；`02-code` 无空目录 → 无中断代码（12-29 → 12-30 连续）。
+- 顺手修文档遗留：`MILESTONES.md` 末尾「下一个时间盒」块停在 W11 Day 3（12-28 / 12-29 两次没更新）→ 改成 W12 Day 3，CRLF 保住（5 个 hunk）。
+- 推进 W12 Day 2：新建 `day2/CachePattern`（A 读 / B 先更库再删缓存 / C 先删缓存再更库脏窗口 / D 在途读窗口 + 延迟双删）+ `day2/CacheBreak`（A 穿透 / B 击穿 8 线程 / C 雪崩 50 key）；工程 5 java / 8 class；`day2-result.txt` **70 行**，连跑 5 遍一致。
+- 读数：读 10 次 dbReads=1；写 UPDATE 120 + DEL -> 1 → 回源 dbReads=2；C 缓存 100 ≠ DB 120（TTL 30 秒一直错）；D 单删 DEL -> 0 砍空仍脏、补第二刀才一致；穿透 100→1（空串空值）；击穿 8→1（SET NX EX 5 + 双重检查 + 轮询）；雪崩 50→10（固定种子抖动，最挤 34 秒 10 个）。
+- 同步：W12 笔记（六格全勾 + Day 2 整节 7 小节 + Q2 + 踩坑 8 条 + 面试 18 条 + 打卡 12-30，状态仍 🟨 等 Day 3 封板）；`Redis.md` 1 → 2 题；工程 README（§五 读数表 + 坑 7~9 + 待办）；`today.md`（12-30 + 下一时间盒 W12 Day 3）；`MILESTONES.md`；`MEMORY.md`（16.6 KB，**下次开工先压缩**）；`2026-12-30.md`。
+- 下次起点：**W12 Day 3 = 收尾封板**（`day3/BoardCheck` 断言 + `day3/LockForeshadow` 锁过期 / 误删别人锁 + 负向验证 `cygpath -w` + 笔记 🟩 + `PROGRESS.md` 12/48 + M3 改 ✅ / 解锁 M4）。6380 不落盘，开工先 ping。
+- 小坑：Jedis 5.1.0 `j.ttl(k)` 返回 `long` 原始类型（`.intValue()` 编译报错，用 `(int)` cast）；TTL 读数逐把抓（设完立刻读）避开秒级四舍五入；线程段主线程别占连接。

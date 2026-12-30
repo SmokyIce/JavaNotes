@@ -8,20 +8,21 @@
 
 **三条规则**：① 60 分钟产出「知识点 / 代码 / 笔记」任意两样即算数，只有「没打开 IDE」才算失败；② **取消补课**，断档后从当天该做的那一小步接着走；③ 只细化当前与下一个里程碑。
 
-## 当前状态（2026-12-29）
+## 当前状态（2026-12-30）
 
-M0 封板 10-27 → M1 11-20 → M2 12-10 → W09 封板 12-18（34/34）→ W10 封板 12-24（35/35）→ W11 封板 12-28（22/22）→ **W12 Day 1 完成 12-29**（Redis 五数据类型 + TTL）。`PROGRESS.md` **11/48**，M3 只剩 W12 的缓存四格（缓存 / 穿透 / 击穿 / 雪崩）。
+M0 封板 10-27 → M1 11-20 → M2 12-10 → W09 封板 12-18（34/34）→ W10 封板 12-24（35/35）→ W11 封板 12-28（22/22）→ W12 Day 1 完成 12-29 → **W12 Day 2 完成 12-30**（缓存读写 + 穿透 / 击穿 / 雪崩；六格全勾）。`PROGRESS.md` **11/48**，M3 只剩 W12 Day 3 收尾封板（断言 + 分布式锁伏笔 + PROGRESS 12/48 + M3 验收）。
 
 - **W11（`w11-mysql-transaction-lock/`，7 java / 8 class，`lib/` 只有 h2-2.2.224.jar，不起 Spring）**：六格勾 4 格（ACID / 隔离级别 / MVCC / 三现象），**行锁 / 间隙锁 不勾**（等 MySQL）。
   - Day 1 三入口（AcidFour / IsolationView / MvccProbe）`day1-result.txt` 177 行；Day 2 两入口（MvccDeeper / LockScope）`day2-result.txt` 136 行；`mysql-verify.sql` 10 段两会话 `[待验]`；Day 3 `BoardCheck` **五段 22 条断言 22/22**（ACID 4 / 四级别×三现象 5 / MVCC 四追问 4 / 再深一层 5 / H2 锁口径 4），`day3-result.txt` 69 行，连跑三遍一致；负向改坏 S3-1 → 21/22、exit=1。
   - 结论（**全部 H2 2.2.224 内存库实测，MySQL 待验**）：ACID 回滚 2 写→0 留、CHECK 23513 / 主键 23505、未提交不可见、提交后换连接仍在；默认级别 2（RC）、设 RU 读回 1；RU 脏读 999→1000、RU/RC 不可重复读 1000→555 与幻读 2→3、RR/SER 全挡（快照）；MVCC 两版本并存、写不阻塞快照读只挡写同行与 `FOR UPDATE`（50200）、丢更新 RC 1100 / RR·SER 40001 留 555；Day 2：自改可见+定住快照、**ROLLBACK 后下一条 SELECT 是新事务**（555/1000）、RR `FOR UPDATE` 撞快照 40001 且事务不作废（RC 同句 555）、写冲突**按行**、**快照由事务第一条 SQL 定（写也算）**（修正 Day 1「第一条读」）、锁行不锁列、**无间隙锁**（范围锁挡不住 INSERT）、同主键先等锁 50200 后判唯一（回滚成功 / 提交 23505）、真互等 40001 整笔回滚。**同样 40001 有两种**：单写者无互等=快照写冲突，有环=真死锁。
-- **W12 Redis（`w12-redis-basics/`，3 java / 3 class，`lib/` 6 jar：Jedis 5.1.0 + commons-pool2 + json + gson + slf4j-api + slf4j-nop）**：
-  - 环境：本机 Redis **5.0.14**（Windows 移植版，`C:\Program Files\Redis`）；6379 常驻实例**有密码**（`redis.windows-service.conf` 的 `requirepass`，只读看过；只跑过 `AUTH + INFO server`，没写数据）；实验一律另起 **6380**（`--save "" --appendonly no --maxmemory 64mb --maxmemory-policy noeviction`，无密码、不落盘，目录 `/tmp/redis6380`）。**`E:\apache-maven-3.9.9` 的 Maven 3.9.9 能用**（默认 JDK 25，jansi/Unsafe 警告不影响）→ 拉依赖用 `mvn dependency:copy-dependencies`。
+- **W12 Redis（`w12-redis-basics/`，5 java / 8 class，`lib/` 6 jar：Jedis 5.1.0 + commons-pool2 + json + gson + slf4j-api + slf4j-nop）**：
+  - 环境：本机 Redis **5.0.14**（Windows 移植版，`C:\Program Files\Redis`）；6379 常驻实例**有密码**（`redis.windows-service.conf` 的 `requirepass`，只读看过；只跑过 `AUTH + INFO server`，没写数据）；实验一律另起 **6380**（`--save "" --appendonly no --maxmemory 64mb --maxmemory-policy noeviction`，无密码、不落盘，目录 `/tmp/redis6380`）；**不落盘，每次开工先 `redis-cli -p 6380 ping`，不通就后台拉起**（命令见 today.md / README）。**`E:\apache-maven-3.9.9` 的 Maven 3.9.9 能用**（默认 JDK 25，jansi/Unsafe 警告不影响）→ 拉依赖用 `mvn dependency:copy-dependencies`。
   - Day 1：`support/R` + `day1/RedisTypes`（A~E 五类型）+ `day1/RedisTtl`（A~F 六段），`day1-result.txt` **126 行**，两次生成逐字一致；笔记 W12 勾前两格 + Day 1 整节 + 参考要点 Q1 + 踩坑 5 条 + 面试 11 条 + 打卡 12-29；`Redis.md` 0 → **1 题**。
   - 结论（真 Redis 5.0.14 实测）：String 存数字字符串（对 `hello world` `INCR` → `ERR value is not an integer or out of range`）；`SETNX` 1/0 vs `SET NX` OK/null；Hash `HGETALL` 顺序不保证、`HINCRBY` 对非数字报 `ERR hash value is not an integer`；List `LPUSH 1 2 3`→`[3,2,1]`、弹空后 `TYPE` = none（键自动删）；Set 去重、`SDIFF` 有方向；ZSet 升序（`ZRANGE 0 0` 是最低分）、`ZADD` 已存在成员返回 0（只改分）、`ZRANK` 从 0 起。TTL：正数 / -1 没设 / -2 键不存在；**普通 `SET` 覆盖写会清掉过期时间**（`SETEX 10` 后 `SET` → -1）；**`KEEPTTL` 是 Redis 6.0 才有，5.0.14 报 `ERR syntax error`**（5.x 写完补 `EXPIRE`）；**`TTL` 秒级四舍五入**（`PEXPIRE 1900`→2；`PEXPIRE 300`→0 但键还在，判过期看 `EXISTS`/`GET`/`TTL==-2`，精确用 `PTTL`）；过期是键级的（Hash 整体消失）；`SET lock token NX EX 10` 第一次 OK 第二次 null。
-  - **下一步：W12 Day 2 = 缓存读写模式 + 穿透 / 击穿 / 雪崩**（`day2/CachePattern` + `day2/CacheBreak`；6380 若没在跑先按 README 命令起；时间盒已写进 `today.md`）。之后再收尾封板 W12 → M3 完整。
+  - Day 2（12-30）：`day2/CachePattern`（内存 Map 当 DB + 真 Redis 缓存；A 读 10 次 `dbReads=1`；B 先更库再删缓存 `UPDATE 120`+`DEL -> 1` → 回源 `dbReads=2` 一致；C 先删缓存再更库闸门钉死 5 步 → 缓存 100 ≠ DB 120、TTL 30 秒错；D 先更库再删缓存也有在途读窗口：`DEL -> 0` 砍空后回填旧值 → 补第二刀（延迟双删）`DEL -> 1` 才一致）+ `day2/CacheBreak`（A 穿透：`id=999` 不防护 100 次回源 100 次；缓存空值 `SETEX 30 ""` 后回源 1 次、`GET -> ""` 与 null 分得清；布隆过滤器本机无 RedisBloom（`MODULE LIST` 空、`BF.ADD` 报 unknown command）只记机制；B 击穿：8 线程不设防 `dbReads=8`，互斥重建 `SET NX EX 5` + 锁内双重检查 + 轮询 → `dbReads=1`；C 雪崩：50 key `SETEX 30` 分布 `{30=50}` 回源 50 次，TTL 抖动 `30 + new Random(20261230L).nextInt(10)` 分布 30..39、最挤 34 秒 10 个 → 回源 10 次）；`day2-result.txt` **70 行**连跑 5 遍一致；笔记 W12 六格全勾 + Day 2 整节 + Q2 + 踩坑 8 条 + 面试 18 条 + 打卡 12-30；`Redis.md` → **2 题**。
+  - **下一步：W12 Day 3 = 收尾封板**（`day3/BoardCheck` 断言 + `day3/LockForeshadow` 锁过期/误删别人锁 + 负向验证 + 笔记 🟩 + `PROGRESS.md` 12/48 + M3 改 ✅ / 解锁 M4；时间盒在 `today.md`）。
 - **MySQL 装了但进不去**：`E:\MySQL\MySQL Server 8.0`（8.0.41），3306 在听；空密码 + root/123456/mysql/1234/password 全 1045。**别重置**。`w09-mysql-index/mysql-verify.sql` 11 段 + `w11/mysql-verify.sql` 10 段等账号。
-- 题库：Java基础 24 / Java并发 12 / Spring 35 / MySQL **11** / Redis **1**。
+- 题库：Java基础 24 / Java并发 12 / Spring 35 / MySQL **11** / Redis **2**。
 - 待办：`pom.xml` 未用 mvn 验证；`readOnly` 只对 H2 成立；`02-code/lab/` 6 个空规划目录待定；覆盖索引 / 回表收益只推算（400 vs 0）；W08 最后一格「接入自己的项目」故意不勾。
 
 ## 目录职责
@@ -59,6 +60,7 @@ M0 封板 10-27 → M1 11-20 → M2 12-10 → W09 封板 12-18（34/34）→ W10
 - **W09 索引（H2）**：`uid=42` 100001→101（**扫描=命中+1**）；`ORDER BY uid LIMIT 10` 扫 10 + index sorted；`(a,b,cc)` 七种 WHERE 2/101/1001；四种失效全 100001；树高 2/3/4/4、每页 24~40、扇出 25；主表 key=主键 value=整行，二级索引 key=索引列+rowid value=NULL；回表=`dataMap.get(rowid)`；400 vs 0 是推算；封板 34/34。
 - **W10 EXPLAIN（H2 实测，MySQL 待验）**：8.0 是 **12 列**；H2 只有 5 列对应、7 列待验；`Plan` 只有 node/scan/indexSorted/directLookup/raw；10 案例（100001/1000、主键 2/1、101/100、601/600、1001/10、100001/1、1113/1111、10 + index sorted、33335/33334、101/100）；四慢形状 S1 100001→99001→901、S2 →33335→101/33、S3 失效→改写 2/1 或生成列 `code_u`（H2 无函数索引）、S4 →90010 + index sorted→游标 10/10；OFFSET 扫描 = OFFSET+LIMIT 无 +1；严格大于多扫边界一整组（带 LIMIT 才显 110 vs 10，不带都是 10001）；封板 35/35。
 - **W11 事务（H2 实测，MySQL 待验）**：见上「当前状态」；封板 22/22。
+- **W12 Redis（真 Redis 5.0.14 6380；缓存段 DB 为内存 Map）**：Day 1 见上；Day 2 缓存：旁路缓存读 10 次回源 1 次；先删缓存再更库 / 先更库再删缓存（在途读窗口，`DEL -> 0`）都脏，延迟双删才干净；穿透 100→1（空串空值）、击穿 8→1（`SET NX EX` 互斥重建）、雪崩 50→10（TTL 固定种子抖动，max 档 34 秒 10 个）；Jedis 5.1.0 `ttl()` 返回 `long` 原始类型（不是 `Long`）。
 
 ## 工作方式的硬教训
 
@@ -84,3 +86,4 @@ M0 封板 10-27 → M1 11-20 → M2 12-10 → W09 封板 12-18（34/34）→ W10
 
 每日自动化（`automations/b80b478f…/memory.md` 记每次执行）：① 先回归（清空 out 重编当前工程 + 跑入口，顺带相邻工程 `BoardCheck`）② 扫 `01-notes` 未勾项与 `02-code` 空目录 ③ 按 `today.md` 时间盒推进 ④ 同步 笔记 / 题库 / PROGRESS / today.md / MILESTONES / README ⑤ 写记忆 ⑥ 发 automation result + present_files。
 封板周末尾：笔记标 🟩 + Day N 整节（含「封板为什么写成断言 / 几段几条 / 实测与负向验证 / 收口」）+ 参考要点 +Q + 踩坑/面试计数用命令数 + 打卡；`PROGRESS.md` 勾周；题库 Q 头部索引别忘了。
+收工检查 `MILESTONES.md` 末尾的「下一个时间盒」块（12-30 发现它从 12-28 起就停在 W11 Day 3 没更新，属文档遗留，顺手一起改）。

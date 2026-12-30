@@ -52,7 +52,7 @@ daily: 60 分钟
 | **M0 · 收尾** | 把 W01 剩余做完，找回手感 | 见下方「M0 待办」全部勾掉 | ✅ 已封板 2026-10-27 |
 | **M1 · Java 地基** | 集合 / 泛型 / 并发 / 线程池，能讲原理 | 4 份笔记 + 4 个可运行工程 + 8 道面试题进题库 | ✅ 已封板 2026-11-20 |
 | **M2 · Spring 内核** | 事务 / AOP / 异步，能解释失效场景 | 4 份笔记 + 4 个可运行 Demo + 6 道面试题 | ✅ 已封板 2026-12-10 |
-| **M3 · 数据层** | MySQL 索引 / EXPLAIN / 锁 + Redis 基础 | 3 份笔记 + 10 条 EXPLAIN 案例 + Redis Demo | 🟨 进行中（W09 ✅ 12-18；W10 ✅ 12-24，10 条 EXPLAIN 案例已齐；W11 ✅ 12-28 封板（H2 口径，4/6 格已勾，行锁 / 间隙锁 待 MySQL）；W12 进行中（Day 1 五数据类型 + TTL 12-29，余缓存四格）） |
+| **M3 · 数据层** | MySQL 索引 / EXPLAIN / 锁 + Redis 基础 | 3 份笔记 + 10 条 EXPLAIN 案例 + Redis Demo | 🟨 进行中（W09 ✅ 12-18；W10 ✅ 12-24，10 条 EXPLAIN 案例已齐；W11 ✅ 12-28 封板（H2 口径，4/6 格已勾，行锁 / 间隙锁 待 MySQL）；W12 进行中（Day 1 五数据类型 + TTL 12-29；Day 2 缓存读写 + 穿透 / 击穿 / 雪崩 12-30，六格已全勾，余 Day 3 封板）） |
 | **M4 · 线上能力** | JVM 排查 / MQ / Linux / Docker | JVM 排查实验报告 + MQ 任务系统 + Docker 化跑通 | ⬜ |
 | **M5 · 系统设计** | 微服务 / 高并发 / 性能优化 | 项目微服务化 + 架构图 + 技术文档 | ⬜ |
 | **M6 · 面试冲刺** | 项目包装 + 题库 + 简历 | 5 大难题 + 全题库脱稿 + 简历终稿 | ⬜ |
@@ -143,6 +143,7 @@ W01 原来的 7 天任务里，有性价比高低之分。重新排序如下：
 > | 2026-12-28 | **W11 Day 2 · MVCC 再深一层 + 行锁 / 间隙锁能验到哪一层**（无新增依赖：`lib/` 仍只有 `h2-2.2.224.jar`，不起 Spring；MySQL 只读试连空密码 / `root` / `123456` 仍全 `1045`，没重置） | `day2/MvccDeeper`（A 三个视角：c1 改 id2=800 未提交 → 自己读 `1000 / 800`、旁观 `id2=1000`；w 提交 id1=555 后 c1 仍 `1000`；`ROLLBACK` 后下一条 SELECT 是新事务，读 `555 / 1000`。B 当前读撞快照：RR 首读 1000 → w 提交 555 → 普通 SELECT `1000` → `FOR UPDATE` 报 **40001**（文案 Deadlock detected，实为快照之后被改过的行；不是等锁超时）→ 之后仍 `1000`、commit 成功、commit 后 `555`；RC 同句直接 `555`。C 写冲突按行：RR 下 w 改 id2 时 c1 写 id1 成功（1100 / 555）；w 改 id1 时 c1 写 id1 报 **40001** 留 555（id2 仍 1000）；RC 同交错成功 1100。D 快照由第一条 SQL 定（写也算）：先 `UPDATE id2=800`、w 提交 555、首次 SELECT 读 id1 仍是 `1000`、commit 后 `555`；只有 `setAutoCommit(false)` 不算 → 修正 Day 1「第一条读」说法）+ `day2/LockScope`（A 行锁锁行不锁列：c1 改 id1.balance 未提交，c2 改 id1.owner 也 **50200**、改 id2 成功；B 没有间隙锁：范围当前读 `balance >= 100 FOR UPDATE` / 范围写 `balance = balance + 10` 未提交时，c2 往同范围 `INSERT id=3=500` **成功**、改已有 id2 才 50200；C 同主键并发 INSERT：前一个未提交 → **50200** 等锁（不是 23505，文案带 `{0}`）、另一主键成功、前一个回滚 → 成功、前一个提交 → **23505**；D 真互等死锁：c1 持 id1、c2 持 id2，c1 线程先发起等 id2 成功、c2 线程后发起等 id1 报 **40001 Deadlock detected** 整笔回滚（id2=800 也没了），c1 提交后 `700 / 701`）；`day2-result.txt` **136 行**、两遍逐字一致（`LockScope` D 段两线程连跑 5 遍一致）；工程 6 java / 7 class；新建 `mysql-verify.sql`（10 段两会话步骤 + 预期，全部 `[待验]`：脏读 / 不可重复读 / 幻读 / 丢失更新 / 快照定时（含 5.2 先写后读二选一）/ 行锁 / 间隙锁（RR 挡、RC 不挡、无索引列反例）/ 同主键插入 / 1213 死锁 / 观察视图）；笔记 W11（Day 2 整节 5 小节 + 勾 **MVCC**（共 4/6 格，行锁 / 间隙锁 不勾）+ Day 1 C 加 ⚠️ 修正注 + 踩坑 +6 → 12 条 + 面试 +7 → 20 条 + 参考要点 Q4/Q5 + 打卡 12-28）；`MySQL.md` 9 → **10 题**（Q10）；`today.md`、`MILESTONES.md`、工程 `README.md` |
 > | 2026-12-28 | **W11 Day 3 · 收尾封板（22 条断言）**，W11 封板（H2 口径） | `day3/BoardCheck` 五段 **22 条断言**（任一条不成立即 `exit=1`；**实测 22/22**、`exit=0`、连跑三遍逐字一致：S1 ACID 4（回滚 `700/900 → 1000/1000`、对照提交 `700/900`；转账 `900/1100` 总额 2000、`-1` 23513、重复主键 23505；未提交 1000 → 提交后 800、最终 800/1200；888 换连接仍在、111 不见、222 可见）/ S2 四级别 × 三现象 5（默认 2、RU→1；脏读 RU `999→1000` 其余挡；不可重复读 RU/RC `1000→555`；幻读 RU/RC `2→3`；矩阵 3×4 逐格比对）/ S3 MVCC 四追问 4（RC/旁观 1100、RR 1000、RR commit 后 1100；普通 SELECT 1000 不等锁、写同行 / `FOR UPDATE` 50200、改 id2 成功；首读 444 / 再提交 333 仍 444 / commit 后 333；丢更新 RC 1100、RR/SER 40001 留 555）/ S4 再深一层 5（三个视角：自改 800、w 提交 555 仍 1000、rollback 后 555/1000；RR `FOR UPDATE` 40001 且事务不作废；RC 555；写冲突按行 1100/555、555/1000、1100/1000；先写后读 RR 首读 1000/800、RC 555）/ S5 H2 锁口径 4（改 owner 也 50200、改 id2 成功、回滚后 1000/alice；两种范围锁下 INSERT id=3 成功、改 id2 才 50200；同主键等锁 50200 → 回滚后成功 owner=eve2 / 提交后 23505；互等段一条成功一条 40001、不钉谁被回滚））；`day3-result.txt` 69 行；**负向验证**改坏 S3-1（1100→1101）→ `21/22`、`exit=1`（`cygpath -w`）；工程 7 java / 8 class；六格里 4 格已勾，行锁 / 间隙锁 两格仍不勾；笔记 W11 🟩（Day 3 整节 4 小节 + 参考要点 Q6 + 踩坑 +2 → 14 条 + 面试 +2 → 22 条 + 打卡 12-28）；`MySQL.md` 10 → **11 题**（Q11）；`PROGRESS.md` **11/48**；`today.md`、`MILESTONES.md`、工程 `README.md` |
 > | 2026-12-29 | **W12 Day 1 · Redis 五数据类型 + TTL**（`w12-redis-basics/` 从 `.gitkeep` 建工程；`E:\apache-maven-3.9.9` 的 Maven 3.9.9 实测能用 → 拉下 Jedis 5.1.0 + 依赖，`lib/` 6 个 jar） | 环境：本机 Redis **5.0.14**（Windows 移植版，`C:\Program Files\Redis`）；6379 常驻实例带密码（`redis.windows-service.conf` 的 `requirepass`，只读看了一眼）且只读跑了一次 `INFO server`、**没写数据**；实验自己另起 **6380**（`--save "" --appendonly no --maxmemory 64mb`，无密码、不落盘）。`support/R`（连 6380 / 按 `w12:` 前缀清键 / 排序打印 / 抓报错原文）+ `day1/RedisTypes`（A String `APPEND`→11、`INCR` 10→11→16、对非数字报 `ERR value is not an integer or out of range`、`SETNX` 1/0、`MSET/MGET` `[A, B, null]`；B Hash `HSET` 3 字段返回 3、`HINCRBY` 30→31→20、对 name 报 `ERR hash value is not an integer`、`HGETALL` 5 字段排序后打印、`HDEL` 后 `HLEN` 4；C List `RPUSH a b c` `[a, b, c]` → `LPUSH d` `[d, a, b, c]`、`LPOP/RPOP` d/c、`LPUSH 1 2 3` 得 `[3, 2, 1]`、弹空后 `TYPE` 变 `none`；D Set `SADD a b c a` 3、`SINTER [b, c]`、`SUNION [a, b, c, d]`、`SDIFF` `[a]` 反向 `[d]`、`SREM` 后 `[b, c]`；E ZSet `ZRANGE 0 -1 WITHSCORES` `[bob=85, carol=92, alice=100]`、`ZRANK alice` 2、`ZRANGE 0 0` `[bob]`、`ZADD` 改分返回 0、`ZINCRBY 10 bob` 95.0、`ZRANGEBYSCORE 90 100` `[carol, bob]`）+ `day1/RedisTtl`（A `TTL` 三档 -1/-2/5、`PERSIST` 1/0、`EXPIRE` 不存在键 0；B `PSETEX 400` 等 700ms 后 `GET=null EXISTS=false TTL=-2`；C `SETEX 10` 后普通 `SET` → `TTL=-1`，`KEEPTTL` 报 `ERR syntax error`（6.0 才有），5.x 写完补 `EXPIRE`；D `SET NX EX 10` OK/null、`TTL=10`；E `PEXPIRE 1900` → `TTL=2`、`PEXPIRE 300` → `TTL=0` 但键还在；F Hash `PEXPIRE 300` 500ms 后 `HLEN` 2→0、`EXISTS=false`）；`day1-result.txt` **126 行**、两次生成 `diff` 零差异；工程 3 java / 3 class；笔记 W12（🟨 + 勾前两格 + Day 1 整节 + 参考要点 Q1 + 踩坑 5 条 + 面试 11 条 + 打卡 12-29）；`Redis.md` 0 → **1 题**（Q1）；`today.md`（12-29 + 下一时间盒 W12 Day 2 缓存） |
+> | 2026-12-30 | **W12 Day 2 · 缓存读写模式 + 穿透 / 击穿 / 雪崩**（无新增依赖：`lib/` 仍 6 个 jar，`w12-redis-basics/` 加 2 个入口；6380 不落盘，开工按 README 命令后台拉起） | 口径：DB 用内存 Map 模拟（`dbReads` / `dbWrites` 计数器），缓存用真 Redis 6380（5.0.14）；读数只看次数、值、TTL 档位，不看毫秒。`day2/CachePattern`（A 读：第 1 次 `GET -> null` 未命中 → 回源 `100`（`dbReads=1`）并 `SETEX 30` 回填，第 2 次命中不回源，10 次读共 `dbReads=1`、`GET=100`、`TTL=30`；B 写：先更库再删缓存 —— `UPDATE 120`（`dbWrites=1`）→ `DEL -> 1` → 缓存此刻 `null` → 下一次读未命中回源 `120` 回填（`dbReads=2`），最终一致；C 反例「先删缓存再更库」：闸门钉死五步交错 `DEL -> 1` → 读线程 `GET -> null` → 读 DB 旧值 `100` → `UPDATE 120` → 读线程 `SETEX 100` 回填 → 缓存 `100` ≠ DB `120`、TTL 30 秒内一直错，`dbReads=1`；D 「先更库再删缓存」的在途读窗口：读线程读到旧值 `100` 停住 → `UPDATE 120` → `DEL -> 0`（缓存本来是空的，砍空）→ 读线程回填 `100` → 仍脏；补第二刀（延迟双删）`DEL -> 1` 后下一次读回源 `120` 才一致，`dbReads=2`） + `day2/CacheBreak`（A 穿透：`id=999` 不存在，不防护 100 次请求 `dbReads=100`；缓存空值 `SETEX cache:p:999 30 ""`（空串）后 99 次命中、`dbReads=1`，`GET -> ""`、`EXISTS -> true`、`TTL -> 30`；布隆过滤器本机无 RedisBloom（`MODULE LIST` 为空、`BF.ADD` 报 `ERR unknown command`）只记机制；B 击穿：热点 key 用 `DEL` 模拟过期，8 线程不设防全未命中 `dbReads=8`；互斥重建（`SET lock token NX EX 5` + 锁内双重检查 + 没抢到的每 20ms 轮询）`dbReads=1`、回源线程数 1、其余 7 个从缓存读到、8 线程值一致 `hot-v1`；C 雪崩：50 个 key 全 `SETEX 30` 分布 `{30=50}`、到期瞬间回源 `dbReads=50`；TTL 抖动 `30 + new Random(20261230L).nextInt(10)` 分布 `{30=3, 31=2, 32=5, 33=4, 34=10, 35=2, 36=7, 37=7, 38=5, 39=5}`，最挤一档 34 秒 10 个、该秒回源 `dbReads=10`）；`day2-result.txt` **70 行**、连跑 5 遍逐字一致；工程 5 java / 8 class；笔记 W12（Day 2 整节 7 小节 + 勾缓存 / 缓存穿透 / 缓存击穿 / 缓存雪崩四格 → **六格全勾** + 参考要点 Q2 + 踩坑 +3 → 8 条 + 面试 +7 → 18 条 + 打卡 12-30）；`Redis.md` 1 → **2 题**（Q2）；`today.md`、`MILESTONES.md`（顺带修掉末尾停在 W11 Day 3 的过期「下一个时间盒」）、工程 `README.md` |
 >
 > **W02 已封板（2026-11-03）**，六天全部完成。**W03 已封板（2026-11-11）**，四天全部完成。
 > **W04 已封板（2026-11-19）**，两天全部完成 —— 五个知识点全勾。
@@ -184,7 +185,9 @@ W01 原来的 7 天任务里，有性价比高低之分。重新排序如下：
 >
 > **W12 · Redis 基础（进行中）**：Day 1（2026-12-29）在**真 Redis 5.0.14**（自己另起的 6380 实例）上跑通五数据类型 + TTL，
 > 读数见 `w12-redis-basics/day1-result.txt`（126 行）；`lib/` 6 个 jar 用 `E:\apache-maven-3.9.9` 的 Maven 拉下（Jedis 5.1.0 + 依赖 + slf4j-nop）；
-> 6379 常驻实例带密码、只读看了配置和 `INFO`，没写数据。笔记前两格已勾，缓存四格留给后面的时间盒。
+> 6379 常驻实例带密码、只读看了配置和 `INFO`，没写数据。Day 2（2026-12-30）把缓存读写（旁路缓存 + 两种删除顺序的窗口）与穿透 /
+> 击穿 / 雪崩在「内存 Map 当 DB + 真 Redis 6380 当缓存」上各跑了一个最小实验，读数见 `w12-redis-basics/day2-result.txt`（70 行）；
+> 六个知识点已全勾，剩 Day 3 收尾封板（断言 + 分布式锁伏笔 + M3 验收）。
 >
 > W04 Day 2 最值钱的三条结论（全部有实测数字）：
 >
@@ -261,7 +264,7 @@ M3 之后的内容原封不动沿用 `java-48week-plan.md` 里的知识点清单
 
 ## 八、下一步
 
-**M0 已封板（2026-10-27）、M1 已封板（2026-11-20）、M2 已封板（2026-12-10），当前焦点是 M3 · 数据层（W09 MySQL 索引 12-18 封板、W10 EXPLAIN 12-24 封板、W11 MySQL 事务与锁 12-28 封板（H2 口径，4/6 格已勾，行锁 / 间隙锁 待 MySQL），W12 Redis 进行中：Day 1 五数据类型 + TTL 12-29 已完成，下一步 W12 Day 2 缓存读写模式 + 穿透 / 击穿 / 雪崩）。**
+**M0 已封板（2026-10-27）、M1 已封板（2026-11-20）、M2 已封板（2026-12-10），当前焦点是 M3 · 数据层（W09 MySQL 索引 12-18 封板、W10 EXPLAIN 12-24 封板、W11 MySQL 事务与锁 12-28 封板（H2 口径，4/6 格已勾，行锁 / 间隙锁 待 MySQL），W12 Redis 进行中：Day 1 五数据类型 + TTL 12-29、Day 2 缓存读写 + 穿透 / 击穿 / 雪崩 12-30 已完成（六格全勾），下一步 W12 Day 3 收尾封板（断言 + 分布式锁伏笔 + 笔记 🟩 + `PROGRESS.md` 12/48 + M3 验收））。**
 
 > M2 的验收口径是「**当场写一个 Demo 让事务/异步失效，再讲清怎么修**」。四周下来四份笔记、
 > 四个工程、题库 35 题（要求 6 道）全部到位；三次封板自检分别是 43 / 60 / 20 条断言，
@@ -783,9 +786,9 @@ D 真互等死锁：两线程各持一行互要对方，后发起那条 40001 De
 本次教训：rollback 结束事务、下一条语句重新取快照（不是回到旧快照）；快照由第一条 SQL 定（写也算）；H2 的 40001 既可能是单写者快照写冲突也可能是真互等死锁（看几个写者、谁在等谁）；
 同主键并发插入先等锁后判唯一；范围 FOR UPDATE 用 `Db.count` 读完结果集再断言；两线程段 `join()` 后统一打印保证快照不抖。
 
-下一个时间盒（60 分钟）：**W11 Day 3 · 收尾封板（`day3/BoardCheck` 断言 + 笔记 🟩 + `PROGRESS.md` 11/48）** ——
-① 开工回归 w11 五个入口 + w10 / w09 / w08 / w07 `BoardCheck`；
-② 新建 `day3/BoardCheck`：ACID 四读数 / 四级别 × 三现象矩阵 / MVCC 两版本与丢更新 / 再深一层四追问 / H2 锁口径（行级、无间隙、同主键等锁）—— 只钉稳定值，不钉文案占位符与自动约束名；
-③ 负向验证改坏一条 → N-1/N、`exit=1`（`cygpath -w` 转路径）；`day3-result.txt` 两遍逐字一致；
-④ 笔记 W11 改 🟩 + Day 3 整节 + 打卡；`MySQL.md` 抽题 Q11；`PROGRESS.md` 11/48；`today.md` / `MILESTONES.md` / README；
-行锁 / 间隙锁两格仍不勾（等 MySQL 账号按 `mysql-verify.sql` 跑完再勾）。时间盒见 `00-plan/today.md`。
+下一个时间盒（60 分钟）：**W12 Day 3 · 收尾封板（`day3/BoardCheck` 断言 + 分布式锁伏笔 + 笔记 🟩 + `PROGRESS.md` 12/48 + M3 验收）** ——
+① 开工回归：起 6380 → w12 清空重编 + day1 / day2 四入口与快照逐字一致；w11 / w10 / w09 / w08 / w07 断言全绿；
+② 新建 `day3/BoardCheck`：五数据类型 + TTL 三档 / 覆盖写清 TTL / 秒级四舍五入 / 键级过期 + 旁路缓存读写 + 两种删除顺序脏窗口 + 穿透 / 击穿 / 雪崩数字 —— 只钉稳定值（次数、值、TTL 档位），不钉毫秒 / 线程名 / 自动编号；
+③ 顺手补「分布式锁伏笔」：`SET lock token NX EX` 上锁后「锁过期业务没跑完」「删了别人的锁」两个最小复现（`day3/LockForeshadow`），为 W17 留入口；
+④ 负向验证改坏一条断言 → N-1/N、`exit=1`（`cygpath -w`）；`day3-result.txt` 两遍逐字一致；
+⑤ 笔记 W12 改 🟩 + Day 3 整节 + 打卡；`Redis.md` 抽题 Q3；`PROGRESS.md` 12/48（W12 勾上）；`today.md` / `MILESTONES.md`（M3 改 ✅ / 解锁 M4）/ 工程 README。时间盒见 `00-plan/today.md`。
