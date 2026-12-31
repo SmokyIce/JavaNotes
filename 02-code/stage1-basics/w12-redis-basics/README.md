@@ -3,7 +3,8 @@
 > M3 最后一周（W09 索引 → W10 EXPLAIN → W11 事务与锁 → W12 Redis）。
 > Day 1（12-29）：五种数据类型（String / Hash / List / Set / ZSet）+ TTL，全部在**真 Redis** 上跑，读数来自 `day1-result.txt`。
 > Day 2（12-30）：缓存读写模式（旁路缓存 + 两种删除顺序的脏窗口）+ 穿透 / 击穿 / 雪崩，DB 用内存 Map 模拟、缓存用真 Redis，读数来自 `day2-result.txt`。
-> 六个知识点已全勾，剩 Day 3 收尾封板（断言 + 分布式锁伏笔）。
+> Day 3（12-31）：收尾封板 —— `BoardCheck` 四段 19 条断言 + `LockForeshadow` 分布式锁伏笔，读数来自 `day3-result.txt`。
+> **W12 已封板（🟩）**，六个知识点全勾。
 
 ## 一、环境（12-29 实测）
 
@@ -35,6 +36,8 @@ cd 02-code/stage1-basics/w12-redis-basics
 ./run.sh RedisTtl        # TTL 六段
 ./run.sh CachePattern    # Day 2：旁路缓存读 / 写 + 两种删除顺序的脏窗口
 ./run.sh CacheBreak      # Day 2：穿透 / 击穿 / 雪崩
+./run.sh BoardCheck      # Day 3：封板自检（19 条断言，FAIL 即 exit=1）
+./run.sh LockForeshadow  # Day 3：分布式锁伏笔（锁过期 / 误删别人锁）
 ./run.sh day1.RedisTtl   # 全名也可（run.bat 只认 day1 短名）
 ```
 
@@ -55,15 +58,19 @@ w12-redis-basics/
 ├── sources.txt
 ├── day1-result.txt                 # 126 行，两次生成逐字一致
 ├── day2-result.txt                 # 70 行，连跑 5 遍逐字一致
+├── day3-result.txt                 # 85 行，连跑三遍逐字一致
 ├── lib/                            # 6 个 jar（Jedis 5.1.0 + 依赖 + slf4j-nop）
 └── src/main/java/com/newt/java48/w12/
     ├── support/R.java              # 连 6380 / 按 w12: 前缀清键 / 排版 / 抓报错原文
     ├── day1/
     │   ├── RedisTypes.java         # A String / B Hash / C List / D Set / E ZSet
     │   └── RedisTtl.java           # A TTL 三档 / B 到期取不到 / C 覆盖写清 TTL / D NX EX / E 取整 / F 键级过期
-    └── day2/
-        ├── CachePattern.java       # A 读 / B 写（先更库再删缓存）/ C 反例（先删缓存再更库）/ D 在途读窗口 + 延迟双删
-        └── CacheBreak.java         # A 穿透 / B 击穿（8 线程）/ C 雪崩（50 个 key）
+    ├── day2/
+    │   ├── CachePattern.java       # A 读 / B 写（先更库再删缓存）/ C 反例（先删缓存再更库）/ D 在途读窗口 + 延迟双删
+    │   └── CacheBreak.java         # A 穿透 / B 击穿（8 线程）/ C 雪崩（50 个 key）
+    └── day3/
+        ├── BoardCheck.java         # 封板自检：S1 五数据类型 / S2 TTL / S3 旁路缓存与两种删除顺序 / S4 穿透·击穿·雪崩
+        └── LockForeshadow.java     # 分布式锁伏笔：A 锁过期业务没跑完 / B 删了别人的锁 + Lua 比对 token 再删
 ```
 
 ## 四、Day 1 实测读数（http://127.0.0.1:6380，Redis 5.0.14，全部来自 `day1-result.txt`）
@@ -103,7 +110,31 @@ w12-redis-basics/
 > 布隆过滤器只记机制、没有实测：本机 Redis 5.0.14 没装 RedisBloom 模块（`MODULE LIST` 为空，`BF.ADD` 报 `ERR unknown command`）。
 > 读写穿透 / 写回 / 逻辑过期也只在笔记里做概念对照。
 
-## 六、踩坑
+## 六、Day 3：封板自检 + 分布式锁伏笔（全部来自 `day3-result.txt`，85 行）
+
+### 1. `day3/BoardCheck`：四段 19 条断言（实测 19/19、exit=0、连跑三遍一致）
+
+| 段 | 条数 | 钉住什么 | 关键读数 |
+| :--- | ---: | :--- | :--- |
+| S1 五数据类型 | 5 | 每种类型一个反直觉点 | String `APPEND` 11 / `STRLEN` 11 / 非数字 `INCR` 报 not an integer / `INCR` 10→11→16 / `SETNX` 1/0；Hash `HSET` 3 字段 → 3、`HINCRBY age` 30→31、对 name 报错、`HDEL` 后 3 字段；List `[d, a, b, c]`、`LPUSH 1 2 3` → `[3, 2, 1]`、弹空 `TYPE=none`；Set `SADD a b c a` → 3、`SINTER [b, c]`、`SDIFF` 双向 `[a]` / `[d]`；ZSet `bob=85,carol=92,alice=100`、`ZRANK` 2、`ZRANGE 0 0` → `[bob]`、重复 `ZADD` → 0、`ZINCRBY` 95 |
+| S2 TTL | 5 | 三档 / 覆盖写 / 取整 / 键级 / 上锁 | -1、`EXPIRE 5` 后 1~5、`PERSIST` 1/0、不存在键 0/-2；`SET` 覆盖后 TTL -1、`KEEPTTL` 报 syntax error；`PEXPIRE 1900` → 2、`PEXPIRE 300` → 0 但键在；Hash 300ms 过期后 `HLEN=0` `TTL=-2`；`SET NX EX` OK/null（值不被覆盖）、`DEL` 后 OK |
+| S3 旁路缓存 | 5 | 读 / 写 / 两种删除顺序 | 10 次读 `dbReads=1`；先更库再删缓存 → 回源 `120`、`dbReads=2`；先删缓存再更库 → 缓存 `100` ≠ DB `120`；在途读第一刀 `DEL=0`、补第二刀 `DEL=1` 才一致 |
+| S4 穿透·击穿·雪崩 | 4 | 三兄弟的数字 | 穿透 100 → 1（空串）、击穿 8 → 1（互斥重建、回源线程 1 个）、雪崩 50 → 10（固定种子分布，最挤 34 秒 10 个） |
+
+- 写断言的三条纪律：TTL 只钉区间（`1~10`）或规则值（`-1` / `-2` / `2` / `0`）；不钉毫秒与线程名；抖动用固定种子 `20261230L`。
+- 负向验证：改坏 S1-5 的期望（`alice=100` → `alice=999`）单独编到临时目录跑 → **18 / 19、exit=1**，只有 S1-5 变红；classpath 用 `cygpath -w`。
+
+### 2. `day3/LockForeshadow`：两个坑（W17 分布式锁的入口）
+
+| 场景 | 过程 | 实测 |
+| :--- | :--- | :--- |
+| 锁过期，业务没跑完 | A `SET lock:order:1 token-A NX EX 1`，业务 1.3 秒；等 1300 ms 锁过期（`GET=null`），B `SET ... token-B NX EX 5` | `OK` —— A、B 同时在临界区；对照「锁 3 秒、业务 400 ms」B 抢锁得 `null` |
+| 删了别人的锁 | A 拿锁 EX 1 → 过期 → B 拿 `token-B` → A 干完活直接 `DEL` → C 来抢 | `DEL -> 1`（删的是 B 的锁），C 的 `SET NX EX` 返回 `OK` |
+| 正确释放（Lua） | `if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end` | A 用过期 token-A 删 → `0`；B 用 token-B 删 → `1`（`GET=null`）；C 再抢 → `OK` |
+
+> 口径：真 Redis 5.0.14（6380 实例），用 sleep 模拟锁过期，是流程复现不是性能测试；续期（watchdog）、可重入、Redlock 留给 W17。
+
+## 七、踩坑
 
 1. **`KEEPTTL` 写下去先炸**：Jedis 5.1.0 的 `SetParams.keepttl()` 会照发 `SET k v KEEPTTL`，但 5.0.14 不认这个参数 →
    `JedisDataException: ERR syntax error`。不是客户端错，是**版本差异**（6.0 才加）。5.x 的替代：写完后补一次 `EXPIRE`。
@@ -117,11 +148,16 @@ w12-redis-basics/
 7. **`j.ttl(k)` 返回的是 `long` 原始类型**（Jedis 5.1.0）：写 `.intValue()` 编译报「无法取消引用 long」，要写 `(int) j.ttl(k)`。
 8. **D1 段 `DEL -> 0` 不是 bug**：读线程在删缓存之前就读到了旧值，写线程删缓存时缓存本来就是空的（所以返回 0），读线程随后才回填 —— 这正是「先更库再删缓存」也留窗口的原因；补第二刀（延迟双删）后 `DEL -> 1` 才干净。
 9. **线程段主线程别占连接**：B 段 8 个线程各借一条连接，主线程的连接用内层 `try-with-resources` 先关掉再 `submit`，不然会跟线程抢池子。
+10. **快照头是 `dayN/Class`（斜杠）**：生成脚本第一版拿类全名拼成 `day3.BoardCheck`，重新生成改成 `cls.replace(".", "/")`。
+11. **TTL 断言只钉区间或档位**：`SETEX 10` 后立刻读多半是 10，慢 1 秒就是 9；写 `1~10`、`-1`、`-2`、`2`、`0` 这种才稳。
+12. **`eval` 签名先 `javap` 再看**：Jedis 5.1.0 有 `eval(String script, int keyCount, String... keysAndArgs)`，返回 `Object`（整型回复是 `Long`）；Lua 里「比对 token + DEL」一次做完才是原子的。
 
-## 七、待办（后面时间盒）
+## 八、待办（后面时间盒）
 
 - [x] 缓存读写模式（旁路缓存 / 读写穿透 / 写回）与失效策略 —— Day 2 完成：旁路缓存读写 + 两种删除顺序窗口实测，穿透 / 击穿 / 雪崩各一段读数（`day2/CachePattern`、`day2/CacheBreak`）
-- [ ] Day 3 收尾封板：`day3/BoardCheck` 把两天结论写成断言 + 负向验证；笔记改 🟩；`PROGRESS.md` 12/48；M3 验收
-- [ ] 给 `RedisTtl` 的 `NX EX` 补一段「锁过期但业务没跑完」「误删别人的锁」的最小复现（分布式锁伏笔，Day 3 顺手做）
+- [x] Day 3 收尾封板：`day3/BoardCheck` 四段 19 条断言（19/19）+ 负向验证；笔记 🟩；`PROGRESS.md` 12/48；M3 验收
+- [x] 分布式锁伏笔：`day3/LockForeshadow`（锁过期业务没跑完 / 误删别人的锁 / Lua 比对 token 再删）
 - [ ] 6379 常驻实例只做过只读 `AUTH + INFO`，没写数据；以后如果要共用它，先问清能不能写
 - [ ] 6380 是手工起的临时实例（`--save ""` 不落盘），重启电脑后要重新按上面命令拉起；想省事可改成 Windows 服务（未做）
+- [ ] 布隆过滤器（本机 5.0.14 无 RedisBloom）与逻辑过期只在笔记里记了机制，没写实验
+- [ ] 分布式锁正式内容（续期 watchdog / 可重入 / Redlock）→ W17

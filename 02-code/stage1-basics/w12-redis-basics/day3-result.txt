@@ -1,0 +1,85 @@
+==================== day3/BoardCheck ====================
+
+W12 封板自检 · 真 Redis 6380（5.0.14）/ Jedis 5.1.0 / JDK 17.0.12
+19 条断言：五数据类型 5 / TTL 5 / 旁路缓存与两种删除顺序 5 / 穿透·击穿·雪崩 4
+口径：DB 是内存 Map（只数 dbReads / dbWrites），缓存是真 Redis；只钉次数、值、TTL 档位，不钉毫秒
+
+=== S1 五数据类型 · String / Hash / List / Set / ZSet 各钉一个反直觉点 ===
+    ✓ S1-1 String 存的是数字字符串：APPEND 后长度 11、STRLEN 11、TYPE=string；对 hello world 做 INCR 报 not an integer；counter 10→11→16；SETNX 两次 1/0   append=OK / 11 strlen=11 type=string incrErr=ERR value is not an integer or out of range incr=11/16 setnx=1/0
+    ✓ S1-2 Hash 是字段表：HSET 3 个字段返回 3；HINCRBY age 30→31，对 name 做 HINCRBY 报 not an integer；HDEL email → 1，剩 3 个字段   added=3 age=31 hErr=ERR hash value is not an integer hdel=1 hlen=3
+    ✓ S1-3 List 两头进出：RPUSH a b c → LPUSH d 后长度 4、顺序 [d, a, b, c]；LPUSH 1 2 3 得 [3, 2, 1]；弹空后 TYPE=none（键自动删）   rpush=3 lpush=4 order=[d, a, b, c] lp=[3, 2, 1] typeEmpty=none
+    ✓ S1-4 Set 去重 + 差集有方向：SADD a b c a 返回 3、b 在 z 不在；SINTER [b, c]；SDIFF u1 u2 = [a]，反过来 = [d]   sadd=3 inter=[b, c] diff12=[a] diff21=[d]
+    ✓ S1-5 ZSet 按分数升序：ZRANGE 0 -1 得 bob=85,carol=92,alice=100；ZRANK alice=2；ZRANGE 0 0 是最低分 [bob]；重复 ZADD 返回 0（只改分 100→88）；ZINCRBY bob 10 → 95   zadd=3 asc=bob=85,carol=92,alice=100 rank=2 first=[bob] zaddUpd=0 alice=88.0 bob=95.0
+=== S2 TTL · 三档读数 / 覆盖写清 TTL / 秒级四舍五入 / 键级过期 / NX EX 上锁 ===
+    ✓ S2-1 TTL 三档：没设过期 -1；EXPIRE 5 返回 1、TTL 落在 1~5；PERSIST 一次 → 1、TTL 回 -1，再 PERSIST → 0；不存在的键 EXPIRE 0、TTL -2   ttl=-1 expire=1->5 persist=1/0->-1 none=0/-2
+    ✓ S2-2 覆盖写清 TTL：SETEX 10 后 TTL 1~10；普通 SET v2 → TTL=-1（过期时间被清掉）；KEEPTTL 在这台 5.0.14 上报 syntax error、TTL 仍 -1   setex=10 set=-1 keepttl=ERR syntax error ttlAfter=-1
+    ✓ S2-3 TTL 四舍五入到秒：PEXPIRE 1900 → TTL=2（不是截断成 1）；PEXPIRE 300 → TTL=0 但键还在（TTL==0 不是过期判据）   1900ms->2 300ms->0 exists=true
+    ✓ S2-4 过期是键级的：HSET 2 个字段后 PEXPIRE 300，等 450ms → HLEN=0、EXISTS=false、TTL=-2（字段跟着键一起没了）   hlen=0 exists=false ttl=-2
+    ✓ S2-5 SET NX EX 上锁：第一次 OK、第二次 null（值仍是 token 没被覆盖）、TTL 1~10；DEL → 1 后再上锁又 OK   first=OK second=null holder=token ttl=10 del=1 third=OK
+=== S3 旁路缓存 · 读 10 次回源 1 次 / 先更库再删缓存 / 两种删除顺序都留窗口 ===
+    ✓ S3-1 旁路缓存读：先查缓存、未命中回源并 SETEX 30 回填 —— 10 次读 dbReads=1，拿到 100，缓存 100、TTL 在 1~30   dbReads=1 val=100 cache=100 ttl=30
+    ✓ S3-2 写的推荐顺序：先更库（dbWrites=1）再 DEL（1）→ 缓存此刻 null → 下一次读未命中回源拿到 120 回填（dbReads=2），缓存=DB=120   writes=1 del=1 afterDel=null read=120 cache=120 db=120 dbReads=2
+    ✓ S3-3 反例「先删缓存再更库」：DEL=1 → 读线程未命中读到旧值 100 → 更新 120 → 读线程回填 100 → 缓存 100 ≠ DB 120（dbReads=1）   del=1 readerHit=null old=100 backfill=OK cache=100 db=120 dbReads=1
+    ✓ S3-4 先更库再删缓存也有在途读窗口：读线程先读到旧值 100 停住 → 更新 120 → 第一刀 DEL=0（缓存本来是空的）→ 读线程回填 100 → 缓存 100 vs DB 120   readerHit=null old=100 del1=0 cache=100 db=120
+    ✓ S3-5 延迟双删补第二刀才干净：再 DEL=1 → 下一次读未命中回源拿到 120 回填（dbReads=2），缓存=DB=120   del2=1 read=120 cache=120 dbReads=2
+=== S4 缓存三兄弟 · 穿透 100→1 / 击穿 8→1 / 雪崩 50→10 ===
+    ✓ S4-1 穿透（不防护）：id=999 不在 DB 也不缓存 —— 100 次请求每次都回源，dbReads=100   dbReads=100
+    ✓ S4-2 穿透（缓存空值）：查不到也 SETEX 30 ""（空串）→ 100 次里命中 99 次、dbReads=1，GET 拿到空串且键存在（和 null 分得清）   dbReads=1 hits=99 get="" exists=true
+    ✓ S4-3 击穿：热点 key 失效瞬间 8 线程同时未命中 —— 不设防 dbReads=8；互斥重建（SET NX EX + 锁内双重检查 + 轮询）dbReads=1、回源线程 1 个、两组 8 个线程值都一致   不设防=8/true 互斥=1/1/true
+    ✓ S4-4 雪崩：50 个 key 全 SETEX 30 → TTL 分布 {30=50}、到期瞬间回源 50 次；TTL 加固定种子抖动 → 摊到 10 档、最挤 34 秒 10 个、该秒回源 10 次   固定={30=50}/50 抖动={30=3, 31=2, 32=5, 33=4, 34=10, 35=2, 36=7, 37=7, 38=5, 39=5} max=34s×10 回源=10
+
+──────── 封板清单 ────────
+  通过  S1-1 String 存的是数字字符串：APPEND 后长度 11、STRLEN 11、TYPE=string；对 hello world 做 INCR 报 not an integer；counter 10→11→16；SETNX 两次 1/0   (append=OK / 11 strlen=11 type=string incrErr=ERR value is not an integer or out of range incr=11/16 setnx=1/0)
+  通过  S1-2 Hash 是字段表：HSET 3 个字段返回 3；HINCRBY age 30→31，对 name 做 HINCRBY 报 not an integer；HDEL email → 1，剩 3 个字段   (added=3 age=31 hErr=ERR hash value is not an integer hdel=1 hlen=3)
+  通过  S1-3 List 两头进出：RPUSH a b c → LPUSH d 后长度 4、顺序 [d, a, b, c]；LPUSH 1 2 3 得 [3, 2, 1]；弹空后 TYPE=none（键自动删）   (rpush=3 lpush=4 order=[d, a, b, c] lp=[3, 2, 1] typeEmpty=none)
+  通过  S1-4 Set 去重 + 差集有方向：SADD a b c a 返回 3、b 在 z 不在；SINTER [b, c]；SDIFF u1 u2 = [a]，反过来 = [d]   (sadd=3 inter=[b, c] diff12=[a] diff21=[d])
+  通过  S1-5 ZSet 按分数升序：ZRANGE 0 -1 得 bob=85,carol=92,alice=100；ZRANK alice=2；ZRANGE 0 0 是最低分 [bob]；重复 ZADD 返回 0（只改分 100→88）；ZINCRBY bob 10 → 95   (zadd=3 asc=bob=85,carol=92,alice=100 rank=2 first=[bob] zaddUpd=0 alice=88.0 bob=95.0)
+  通过  S2-1 TTL 三档：没设过期 -1；EXPIRE 5 返回 1、TTL 落在 1~5；PERSIST 一次 → 1、TTL 回 -1，再 PERSIST → 0；不存在的键 EXPIRE 0、TTL -2   (ttl=-1 expire=1->5 persist=1/0->-1 none=0/-2)
+  通过  S2-2 覆盖写清 TTL：SETEX 10 后 TTL 1~10；普通 SET v2 → TTL=-1（过期时间被清掉）；KEEPTTL 在这台 5.0.14 上报 syntax error、TTL 仍 -1   (setex=10 set=-1 keepttl=ERR syntax error ttlAfter=-1)
+  通过  S2-3 TTL 四舍五入到秒：PEXPIRE 1900 → TTL=2（不是截断成 1）；PEXPIRE 300 → TTL=0 但键还在（TTL==0 不是过期判据）   (1900ms->2 300ms->0 exists=true)
+  通过  S2-4 过期是键级的：HSET 2 个字段后 PEXPIRE 300，等 450ms → HLEN=0、EXISTS=false、TTL=-2（字段跟着键一起没了）   (hlen=0 exists=false ttl=-2)
+  通过  S2-5 SET NX EX 上锁：第一次 OK、第二次 null（值仍是 token 没被覆盖）、TTL 1~10；DEL → 1 后再上锁又 OK   (first=OK second=null holder=token ttl=10 del=1 third=OK)
+  通过  S3-1 旁路缓存读：先查缓存、未命中回源并 SETEX 30 回填 —— 10 次读 dbReads=1，拿到 100，缓存 100、TTL 在 1~30   (dbReads=1 val=100 cache=100 ttl=30)
+  通过  S3-2 写的推荐顺序：先更库（dbWrites=1）再 DEL（1）→ 缓存此刻 null → 下一次读未命中回源拿到 120 回填（dbReads=2），缓存=DB=120   (writes=1 del=1 afterDel=null read=120 cache=120 db=120 dbReads=2)
+  通过  S3-3 反例「先删缓存再更库」：DEL=1 → 读线程未命中读到旧值 100 → 更新 120 → 读线程回填 100 → 缓存 100 ≠ DB 120（dbReads=1）   (del=1 readerHit=null old=100 backfill=OK cache=100 db=120 dbReads=1)
+  通过  S3-4 先更库再删缓存也有在途读窗口：读线程先读到旧值 100 停住 → 更新 120 → 第一刀 DEL=0（缓存本来是空的）→ 读线程回填 100 → 缓存 100 vs DB 120   (readerHit=null old=100 del1=0 cache=100 db=120)
+  通过  S3-5 延迟双删补第二刀才干净：再 DEL=1 → 下一次读未命中回源拿到 120 回填（dbReads=2），缓存=DB=120   (del2=1 read=120 cache=120 dbReads=2)
+  通过  S4-1 穿透（不防护）：id=999 不在 DB 也不缓存 —— 100 次请求每次都回源，dbReads=100   (dbReads=100)
+  通过  S4-2 穿透（缓存空值）：查不到也 SETEX 30 ""（空串）→ 100 次里命中 99 次、dbReads=1，GET 拿到空串且键存在（和 null 分得清）   (dbReads=1 hits=99 get="" exists=true)
+  通过  S4-3 击穿：热点 key 失效瞬间 8 线程同时未命中 —— 不设防 dbReads=8；互斥重建（SET NX EX + 锁内双重检查 + 轮询）dbReads=1、回源线程 1 个、两组 8 个线程值都一致   (不设防=8/true 互斥=1/1/true)
+  通过  S4-4 雪崩：50 个 key 全 SETEX 30 → TTL 分布 {30=50}、到期瞬间回源 50 次；TTL 加固定种子抖动 → 摊到 10 档、最挤 34 秒 10 个、该秒回源 10 次   (固定={30=50}/50 抖动={30=3, 31=2, 32=5, 33=4, 34=10, 35=2, 36=7, 37=7, 38=5, 39=5} max=34s×10 回源=10)
+
+  19 / 19 条通过
+
+  四段读下来其实只有三句话：
+  1) 数据类型层：String 存的是数字字符串；Hash / Set 没有顺序；List 弹空了键就自动删；ZSet 按分数升序、重复 ZADD 返回 0 只是改分。
+     TTL 三档 -1 / -2 / 正数；普通 SET 覆盖写会清掉过期时间（5.0.14 没有 KEEPTTL）；TTL 四舍五入到秒，TTL==0 不等于过期；过期按整个键算。
+  2) 缓存层：旁路缓存读 10 次回源 1 次；「先删缓存再更库」和「先更库再删缓存」都留窗口，延迟双删补第二刀才干净。
+  3) 三兄弟：穿透 100→1（缓存空串）、击穿 8→1（SET NX EX 互斥重建）、雪崩 50→10（TTL 加抖动）。
+  最后一条口径别忘：DB 是内存 Map、缓存是真 Redis 5.0.14（6380 实例）；布隆过滤器本机没装 RedisBloom 只记机制；
+  锁过期 / 误删别人锁见 day3/LockForeshadow（W17 分布式锁的入口）。
+
+==================== day3/LockForeshadow ====================
+
+--- A. 锁过期了，业务还没跑完 ---
+A: SET lock:order:1 token-A NX EX 1        -> OK  // A 拿到锁，过期时间 1 秒
+   ... 等了 1300 ms：A 的业务要跑 1.3 秒还没结束，1 秒的锁已经过期（GET -> null）
+B: SET lock:order:1 token-B NX EX 5        -> OK  // B 也上锁成功
+   现场: GET -> token-B，TTL -> 5  // 此刻 A、B 同时在临界区
+对照（锁 3 秒、业务 400 ms）: A 还没释放时 B 来抢 -> null  // null：真的是互斥的
+   两难：不设 TTL → 持锁的人挂了锁永远不放；设了 TTL → 业务比 TTL 长，就会被第二个人抢进来
+   补法（W17）：续期 watchdog —— 持锁期间定时把过期时间往后推；或者给业务留足 TTL
+
+--- B. 删了别人的锁 ---
+A: SET lock:stock:1 token-A NX EX 1        -> OK
+   ... 等了 1150 ms：A 的锁过期了
+B: SET lock:stock:1 token-B NX EX 5        -> OK  // B 拿到锁，正在干活
+A: 业务终于跑完，DEL lock:stock:1          -> 1  // A 直接 DEL，删掉的是 B 的锁
+C: SET lock:stock:1 token-C NX EX 5        -> OK  // B 还在干活，第三个人已经进来了
+正确释放（Lua 比对 token 再删，GET + DEL 一次做完）:
+   重新布景: B 上锁 -> OK
+   A 拿过期的 token-A 来删 -> 0，GET -> token-B  // 0：token 对不上，不删
+   B 拿自己的 token-B 来删 -> 1，GET -> null  // 1：删掉了自己的锁
+   C 再来抢 -> OK  // 锁真释放了才抢得到
+   为什么要 Lua：「读 token」和「删」必须是原子的一步；分成两条命令，中间锁仍可能过期并被别人抢走
+

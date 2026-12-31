@@ -703,3 +703,12 @@
 - 同步：W12 笔记（六格全勾 + Day 2 整节 7 小节 + Q2 + 踩坑 8 条 + 面试 18 条 + 打卡 12-30，状态仍 🟨 等 Day 3 封板）；`Redis.md` 1 → 2 题；工程 README（§五 读数表 + 坑 7~9 + 待办）；`today.md`（12-30 + 下一时间盒 W12 Day 3）；`MILESTONES.md`；`MEMORY.md`（16.6 KB，**下次开工先压缩**）；`2026-12-30.md`。
 - 下次起点：**W12 Day 3 = 收尾封板**（`day3/BoardCheck` 断言 + `day3/LockForeshadow` 锁过期 / 误删别人锁 + 负向验证 `cygpath -w` + 笔记 🟩 + `PROGRESS.md` 12/48 + M3 改 ✅ / 解锁 M4）。6380 不落盘，开工先 ping。
 - 小坑：Jedis 5.1.0 `j.ttl(k)` 返回 `long` 原始类型（`.intValue()` 编译报错，用 `(int)` cast）；TTL 读数逐把抓（设完立刻读）避开秒级四舍五入；线程段主线程别占连接。
+
+
+## 2026-12-31（第四十一次执行 · W12 Day 3 收尾封板 + M3 验收）
+
+- 开工回归：6380 未在跑 → README 命令后台拉起（ping PONG）；w12 清空重编 7 java / 11 class，day1 两入口与 `day1-result.txt` 126 行、day2 两入口与 `day2-result.txt` 70 行逐字一致（仅头格式属生成脚本问题）；w11 BoardCheck 22/22、w10 35/35、w09 34/34、w08 AsyncBoard 20/20、w07 60/60，全 exit=0。`01-notes` 未勾只剩 W08 故意 + W11 行锁/间隙锁；`02-code` 无空目录（w13 只有 .gitkeep）→ 无中断代码。
+- 推进 W12 Day 3：新建 `day3/BoardCheck`（4 段 19 条断言：五类型 5 / TTL 5 / 缓存与两种删除顺序 5 / 三兄弟 4）→ **19/19**；新建 `day3/LockForeshadow`（锁过期业务没跑完 / 误删别人锁 / Lua 比对 token 再删）；`day3-result.txt` **85 行**，连跑 3 遍一致；负向验证改坏 `alice=100`→`999` 单独编译 → 18/19 exit=1。
+- 封板同步：W12 笔记 🟩（Day 3 整节 + 踩坑 11 + 面试 21 + Q3 + 打卡 12-31）；`Redis.md` 3 题；`PROGRESS.md` **12/48**；`MILESTONES.md` M3 ✅ / M4 解锁 🟨 / 下一时间盒 W13 Day 1（CRLF 保住 5 hunk）；`today.md` 重写（12-31 + W13 Day 1 时间盒）；w12 README（§六 Day 3 + 坑 10~12 + 待办）；`MEMORY.md` 16614 → 13564 字节（已压缩到限额内）；`2026-12-31.md`。
+- 小坑：快照头要斜杠 `day3/BoardCheck`（生成脚本用 `cls.replace(".", "/")`）；TTL 断言只能钉区间/档位值；`eval(String, int, String...)` 返回 `Object`（整型是 Long，先 javap 看签名）；MILESTONES 锚点行号错位（实际在上一行末尾、下一行为空）→ 先打印行核对再切片。
+- 下次起点：**W13 Day 1 · JVM 内存**（`02-code/stage2-advanced/w13-jvm-memory/`，删 .gitkeep，包名 `com.newt.java48.w13`，纯 JDK 17 无 jar；`day1/HeapFootprint`：MemoryMXBean/BufferPoolMXBean/`-Xmx`、`new` 前后 `totalMemory-freeMemory`、`jcmd <pid> GC.class_histogram`）。6380 不落盘，开工先 ping；6379 不碰；MySQL 仍 1045。
